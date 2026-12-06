@@ -8,7 +8,13 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from shorts.handlers import handle_callback, handle_photo, handle_start, handle_text
+from shorts.handlers import (
+    handle_callback,
+    handle_inline_query,
+    handle_photo,
+    handle_start,
+    handle_text,
+)
 
 logger = getLogger(__name__)
 
@@ -25,6 +31,8 @@ def _dispatch_update(update: dict):
                 handle_text(msg, text)
             case {"callback_query": {"id": cb_id, "data": data, "message": {"chat": {"id": chat_id}}, **cb}}:
                 handle_callback(cb_id, chat_id, cb.get("from", {}), data)
+            case {"inline_query": {"id": iq_id, "query": q, "from": from_user}}:
+                handle_inline_query(iq_id, from_user, q)
     except Exception:
         import traceback
         print(f"WEBHOOK WORKER ERROR:\n{traceback.format_exc()}", flush=True)
@@ -42,7 +50,7 @@ class WebhookView(View):
             threading.Thread(target=_dispatch_update, args=(update,)).start()
         except Exception:
             import traceback
-            print(traceback.format_exc(), flush=True)
+            logger.debug(traceback.format_exc(), flush=True)
         return HttpResponse(status=200)
 
     def get(self, request, *args, **kwargs):

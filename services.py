@@ -1,4 +1,3 @@
-import asyncio
 import os
 import random
 import re
@@ -8,7 +7,56 @@ import tempfile
 import requests
 from gtts import gTTS
 
-VOICE = "en-US-AvaNeural"
+AMAZON_HOST = "https://www.amazon.com"
+AMAZON_SEARCH_PATH = "/s?k="
+
+POETRY_HOST = "https://poetrydb.org"
+POETRY_RANDOM_PATH = "/random/5/title,author,lines,linecount"
+
+FALLBACK_EXCERPTS = [
+    {
+        "author": "Edgar Allan Poe",
+        "book_title": "A Dream Within a Dream",
+        "publisher": "Public Domain / Classic Poetry",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Edgar+Allan+Poe+Poems",
+        "text_en": (
+            "Take this kiss upon the brow! And, in parting from you now, "
+            "Thus much let me avow: You are not wrong, who deem That my days have been a dream; "
+            "Yet if hope has flown away In a night, or in a day, In a vision, or in none, Is it therefore the less gone?"
+        ),
+    },
+    {
+        "author": "Emily Dickinson",
+        "book_title": "Hope is the thing with feathers",
+        "publisher": "Public Domain / Classic Poetry",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Emily+Dickinson+Poems",
+        "text_en": (
+            "Hope is the thing with feathers that perches in the soul, "
+            "and sings the tune without the words, and never stops at all. "
+            "And sweetest in the gale is heard; and sore must be the storm that could abash the little bird."
+        ),
+    },
+    {
+        "author": "Robert Frost",
+        "book_title": "Stopping by Woods on a Snowy Evening",
+        "publisher": "Henry Holt and Company",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Robert+Frost+Poetry",
+        "text_en": (
+            "The woods are lovely, dark and deep, But I have promises to keep, "
+            "And miles to go before I sleep, And miles to go before I sleep."
+        ),
+    },
+    {
+        "author": "F. Scott Fitzgerald",
+        "book_title": "The Great Gatsby",
+        "publisher": "Charles Scribner's Sons",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}The+Great+Gatsby+Fitzgerald",
+        "text_en": (
+            "So we beat on, boats against the current, borne back ceaselessly into the past. "
+            "And in that quiet moment under the pale evening lights, everything felt fragile and infinitely alive."
+        ),
+    },
+]
 
 
 def _fmt_srt_time(seconds: float) -> str:
@@ -32,22 +80,13 @@ def _build_srt(text: str, duration: float, srt_out: str):
         f.write("\n".join(lines))
 
 
-# async def _tts_async(text: str, audio_out: str):
-#     communicate = edge_tts.Communicate(text, VOICE, rate="-5%", pitch="-2Hz")
-#     with open(audio_out, "wb") as f:
-#         async for chunk in communicate.stream():
-#             if chunk["type"] == "audio":
-#                 f.write(chunk["data"])
-
-
-
 def _tts_sync(text: str, audio_out: str):
     tts = gTTS(text=text, lang="en", tld="com", slow=False)
     tts.save(audio_out)
 
 
 def render_pipeline_video(image_path: str, text_en: str) -> str:
-    """Быстрый и легкий рендер MP4 (< 80 МБ RAM, ~2 секунды на VPS)."""
+    """Генерирует озвучку, субтитры и легкий MP4 (< 80 МБ RAM, ~2 секунды)."""
     tmp_dir = tempfile.mkdtemp(prefix="reels_")
     audio_path = os.path.join(tmp_dir, "voice.mp3")
     srt_path = os.path.join(tmp_dir, "subs.srt")
@@ -86,44 +125,26 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
     return video_path
 
 
-def search_gutenberg_excerpt(query: str) -> dict | None:
-    """Ищет книгу на английском в Project Gutenberg и вырезает связный отрывок ~45-55 слов."""
-    api_url = "https://gutendex.com/books/"
-    resp = requests.get(api_url, params={"search": query, "languages": "en"}, timeout=15).json()
-    results = resp.get("results", [])
-    if not results:
-        return None
+def get_random_emotional_excerpt() -> dict:
+    """Мгновенно возвращает случайный эмоциональный отрывок (PoetryDB + встроенный резерв)."""
+    try:
+        r = requests.get(f"{POETRY_HOST}{POETRY_RANDOM_PATH}", timeout=4)
+        if r.ok and isinstance(r.json(), list):
+            candidates = [p for p in r.json() if 4 <= int(p.get("linecount", 0)) <= 20]
+            poem = random.choice(candidates or r.json())
+            lines = [ln.strip() for ln in poem.get("lines", []) if ln.strip()]
+            excerpt = " ".join(" ".join(lines[:6]).split()[:50])
+            author = poem.get("author", "Classic Poet")
+            title = poem.get("title", "Selected Poems")
+            q_str = requests.utils.quote(f"{title} {author}")
+            return {
+                "author": author,
+                "book_title": title,
+                "publisher": "Public Domain / Classic Poetry",
+                "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}{q_str}",
+                "text_en": excerpt,
+            }
+    except Exception:
+        pass
 
-    book = results[0]
-    author = book["authors"][0]["name"] if book.get("authors") else "Classic Author"
-    title = book.get("title", "Classic Book")
-    formats = book.get("formats", {})
-    txt_url = formats.get("text/plain; charset=utf-8") or formats.get("text/plain; charset=us-ascii")
-
-    excerpt = ""
-    if txt_url:
-        raw = requests.get(txt_url, timeout=15).text
-        body = raw[len(raw) // 4 : len(raw) // 4 + 8000]
-        paragraphs = [
-            p.strip().replace("\r\n", " ").replace("\n", " ")
-            for p in body.split("\r\n\r\n")
-            if len(p.strip()) > 180
-        ]
-        if paragraphs:
-            chosen = random.choice(paragraphs[:15])
-            excerpt = " ".join(chosen.split()[:50])
-
-    if not excerpt:
-        excerpt = (
-            "It is a truth universally acknowledged, that a single man in possession of a good fortune, "
-            "must be in want of a wife. However little known the feelings or views of such a man may be."
-        )
-
-    amz_prefix = "https://amazon.com/s?k="
-    return {
-        "author": author,
-        "book_title": title,
-        "publisher": "Project Gutenberg / Public Domain",
-        "amazon_url": f"{amz_prefix}{requests.utils.quote(title + ' ' + author)}",
-        "text_en": excerpt,
-    }
+    return random.choice(FALLBACK_EXCERPTS)

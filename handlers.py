@@ -1,43 +1,36 @@
+import json
 import os
 import shutil
-import threading
-from logging import getLogger
-
 import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.db import close_old_connections
-
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
-from shorts.services import render_pipeline_video, search_gutenberg_excerpt
-
-logger = getLogger(__name__)
+from shorts.services import get_random_emotional_excerpt, render_pipeline_video
 
 BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
-API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
-FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
+SITE_DOMAIN = "https://oschenker.ru"
 
-
-CALLBACK_LABELS = {
-    "menu:main": "Главное меню",
-    "menu:photo": "Выбор фото",
-    "photo:list": "Список фото",
-    "photo:upload": "Загрузка нового фото",
-    "menu:text": "Выбор текста",
-    "text:list": "Список текстов",
-    "text:upload": "Ввод нового текста",
-    "text:search": "Поиск по книгам",
-    "menu:confirm": "Проверка перед запуском",
-    "run:generate": "Запуск генерации видео",
-    "video:list": "Архив видео",
-}
+TG_API_HOST = "https://telegram.org"
+API_BASE = f"{TG_API_HOST}/bot{BOT_TOKEN}"
+FILE_BASE = f"{TG_API_HOST}/file/bot{BOT_TOKEN}"
 
 SESSION = requests.Session()
 
 
 def tg_post(method: str, payload: dict):
-    SESSION.post(f"{API_BASE}/{method}", json=payload, timeout=10)
+    resp = SESSION.post(f"{API_BASE}/{method}", json=payload, timeout=15)
+    if not resp.ok:
+        print(f"TG API ERROR [{method}]: {resp.status_code} {resp.text}", flush=True)
 
+
+def tg_send_photo(chat_id: int, image_path: str, caption: str, reply_markup: dict | None = None):
+    data = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup)
+    with open(image_path, "rb") as img:
+        resp = SESSION.post(f"{API_BASE}/sendPhoto", data=data, files={"photo": img}, timeout=20)
+        if not resp.ok:
+            print(f"TG API ERROR [sendPhoto]: {resp.status_code} {resp.text}", flush=True)
 
 
 def get_user(from_user: dict, chat_id: int) -> TgUser:
@@ -68,7 +61,10 @@ def send_main_menu(user: TgUser, prefix: str = ""):
     )
     kb = {
         "inline_keyboard": [
-            [{"text": "🖼 Выбрать фото", "callback_data": "menu:photo"}],
+            [
+                {"text": "🖼 Выбрать фото", "switch_inline_query_current_chat": "heroes"},
+                {"text": "⬆️ Новое фото", "callback_data": "photo:upload"},
+            ],
             [{"text": "📝 Выбрать текст", "callback_data": "menu:text"}],
             [{"text": "🚀 Создать видео", "callback_data": "menu:confirm"}],
             [{"text": "🎞 Мои видео", "callback_data": "video:list"}],
@@ -77,18 +73,51 @@ def send_main_menu(user: TgUser, prefix: str = ""):
     tg_post("sendMessage", {"chat_id": user.chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-def _bg_render(user_id: int, photo_id: int, book_id: int):
-    close_old_connections()
+def _send_text_list(chat_id: int):
+    texts = BookText.objects.order_by("-id")[:8]
+    btns = []
+    for t in texts:
+        preview_line = t.text_en.strip().replace("\n", " ")[:34] + "..."
+        btns.append([{"text": f"📖 {preview_line}", "callback_data": f"text:pick:{t.id}"}])
+
+    btns.append([{"text": "➕ Добавить новый", "callback_data": "text:random"}])
+    btns.append([{"text": "⬅️ Назад", "callback_data": "menu:main"}])
+    msg = "📝 Выберите текст из списка или добавьте новый:" if texts else "В базе пока нет текстов:"
+    tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "reply_markup": {"inline_keyboard": btns}})
+
+
+def _propose_random_text(user: TgUser):
+    found = get_random_emotional_excerpt()
+    book = BookText.objects.create(**found)
+    user.selected_text = book
+    user.state = "IDLE"
+    user.save(update_fields=["selected_text", "state", "updated_at"])
+
+    msg = (
+        f"🎲 <b>Предложенный отрывок:</b>\n\n"
+        f"👤 <b>Автор:</b> {book.author}\n"
+        f"📖 <b>Книга:</b> {book.book_title}\n\n"
+        f"<i>«{book.text_en}»</i>"
+    )
+    kb = {"inline_keyboard": [
+        [{"text": "✅ Оставить этот текст", "callback_data": "menu:main"}],
+        [{"text": "🔄 Попробовать еще", "callback_data": "text:random"}],
+        [{"text": "✍️ Ввести свой текст вручную", "callback_data": "text:upload"}],
+    ]}
+    tg_post("sendMessage", {"chat_id": user.chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
+
+
+def _run_render(user_id: int, photo_id: int, book_id: int):
     try:
         user = TgUser.objects.get(id=user_id)
         photo = HeroPhoto.objects.get(id=photo_id)
         book = BookText.objects.get(id=book_id)
 
         video_path = render_pipeline_video(photo.image.path, book.text_en)
-        caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>"
+        caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
 
         with open(video_path, "rb") as vf:
-            raw_resp = requests.post(
+            raw_resp = SESSION.post(
                 f"{API_BASE}/sendVideo",
                 data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
                 files={"video": vf},
@@ -99,20 +128,34 @@ def _bg_render(user_id: int, photo_id: int, book_id: int):
             raise RuntimeError(f"Telegram sendVideo error {raw_resp.status_code}: {raw_resp.text}")
 
         tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
-
-        # Сохраняем в БД только метаданные и tg_file_id, без хранения MP4 на диске
-        GeneratedVideo.objects.create(
-            user=user, photo=photo, book=book, tg_file_id=tg_file_id
-        )
+        GeneratedVideo.objects.create(user=user, photo=photo, book=book, tg_file_id=tg_file_id)
         shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
     except Exception as e:
         import traceback
         print(traceback.format_exc(), flush=True)
-        u = TgUser.objects.filter(id=user_id).first()
-        if u:
+        if u := TgUser.objects.filter(id=user_id).first():
             tg_post("sendMessage", {"chat_id": u.chat_id, "text": f"❌ Ошибка рендера:\n{e}"})
-    finally:
-        close_old_connections()
+
+
+def handle_inline_query(iq_id: str, from_user: dict, query: str):
+    photos = HeroPhoto.objects.order_by("-id")[:20]
+    results = []
+    for p in photos:
+        photo_url = f"{SITE_DOMAIN}{p.image.url}"
+        results.append({
+            "type": "photo",
+            "id": f"hero_{p.id}",
+            "photo_url": photo_url,
+            "thumbnail_url": photo_url,
+            "title": p.title,
+            "input_message_content": {"message_text": f"/pick_photo_{p.id}"},
+        })
+    tg_post("answerInlineQuery", {
+        "inline_query_id": iq_id,
+        "results": results,
+        "cache_time": 1,
+        "is_personal": True,
+    })
 
 
 def handle_start(msg: dict):
@@ -128,8 +171,8 @@ def handle_photo(msg: dict, largest_photo: dict):
         send_main_menu(user)
         return
 
-    f_info = requests.get(f"{API_BASE}/getFile", params={"file_id": largest_photo["file_id"]}, timeout=15).json()
-    img_bytes = requests.get(f"{FILE_BASE}/{f_info['result']['file_path']}", timeout=20).content
+    f_info = SESSION.get(f"{API_BASE}/getFile", params={"file_id": largest_photo["file_id"]}, timeout=15).json()
+    img_bytes = SESSION.get(f"{FILE_BASE}/{f_info['result']['file_path']}", timeout=20).content
 
     title = (msg.get("caption") or f"Hero #{HeroPhoto.objects.count() + 1}").strip()
     hero = HeroPhoto(title=title)
@@ -143,38 +186,34 @@ def handle_photo(msg: dict, largest_photo: dict):
 
 def handle_text(msg: dict, text: str):
     user = get_user(msg.get("from", {}), msg["chat"]["id"])
-    match user.state:
-        case "WAIT_TEXT":
-            book = BookText.objects.create(
-                author="Custom Author",
-                book_title=f"Отрывок #{BookText.objects.count() + 1}",
-                text_en=text.strip(),
-            )
-            user.selected_text = book
-            user.state = "IDLE"
-            user.save(update_fields=["selected_text", "state", "updated_at"])
-            send_main_menu(user, "✅ Новый текст сохранен и выбран!")
+    clean_text = text.strip()
 
-        case "WAIT_BOOK_QUERY":
-            tg_post("sendMessage", {"chat_id": user.chat_id, "text": f"🔍 Ищу отрывок по запросу «{text}»..."})
-            found = search_gutenberg_excerpt(text.strip())
-            if not found:
-                tg_post("sendMessage", {"chat_id": user.chat_id, "text": "Ничего не нашлось. Введите автора на английском (например, Hemingway):"})
-                return
-            book = BookText.objects.create(**found)
-            user.selected_text = book
+    if clean_text.startswith("/pick_photo_"):
+        pid = int(clean_text.split("_")[-1])
+        if photo := HeroPhoto.objects.filter(id=pid).first():
+            user.selected_photo = photo
             user.state = "IDLE"
-            user.save(update_fields=["selected_text", "state", "updated_at"])
-            send_main_menu(user, f"✅ Найден и выбран отрывок: <b>{book.author} — {book.book_title}</b>")
+            user.save(update_fields=["selected_photo", "state", "updated_at"])
+            send_main_menu(user, f"✅ Выбрано фото: <b>{photo.title}</b>")
+        return
 
-        case _:
-            send_main_menu(user)
+    if user.state == "WAIT_TEXT":
+        book = BookText.objects.create(
+            author="Custom Author",
+            book_title=f"Отрывок #{BookText.objects.count() + 1}",
+            text_en=clean_text,
+        )
+        user.selected_text = book
+        user.state = "IDLE"
+        user.save(update_fields=["selected_text", "state", "updated_at"])
+        send_main_menu(user, "✅ Новый текст сохранен и выбран!")
+        return
+
+    send_main_menu(user)
 
 
 def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
-    label = CALLBACK_LABELS.get(data, "Выбрано")
-    logger.debug(f"Callback ID: {cb_id}, Label: {label}")
-    tg_post("answerCallbackQuery", {"callback_query_id": cb_id, "text": label})
+    tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
     user = get_user(from_user, chat_id)
 
     match data.split(":"):
@@ -183,52 +222,13 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             user.save(update_fields=["state", "updated_at"])
             send_main_menu(user)
 
-        case ["menu", "photo"]:
-            kb = {"inline_keyboard": [
-                [{"text": "📂 Выбрать фото", "callback_data": "photo:list"}],
-                [{"text": "⬆️ Загрузить новое", "callback_data": "photo:upload"}],
-                [{"text": "⬅️ Назад", "callback_data": "menu:main"}],
-            ]}
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "🖼 Управление фото:", "reply_markup": kb})
-
-        case ["photo", "list"]:
-            photos = HeroPhoto.objects.order_by("-id")[:10]
-            if not photos:
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "В базе пока нет фото."})
-                return
-            btns = [[{"text": f"👤 {p.title}", "callback_data": f"photo:pick:{p.id}"}] for p in photos]
-            btns.append([{"text": "⬅️ Назад", "callback_data": "menu:photo"}])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "Выберите фото:", "reply_markup": {"inline_keyboard": btns}})
-
-        case ["photo", "pick", pid]:
-            if photo := HeroPhoto.objects.filter(id=int(pid)).first():
-                user.selected_photo = photo
-                user.state = "IDLE"
-                user.save(update_fields=["selected_photo", "state", "updated_at"])
-                send_main_menu(user, f"✅ Выбрано фото: <b>{photo.title}</b>")
-
         case ["photo", "upload"]:
             user.state = "WAIT_PHOTO"
             user.save(update_fields=["state", "updated_at"])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "📸 Отправьте фото героини в чат:"})
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "📸 Отправьте портретное фото героини в этот чат:"})
 
         case ["menu", "text"]:
-            kb = {"inline_keyboard": [
-                [{"text": "📚 Выбрать текст", "callback_data": "text:list"}],
-                [{"text": "✍️ Загрузить новый", "callback_data": "text:upload"}],
-                [{"text": "🔍 Искать в книгах", "callback_data": "text:search"}],
-                [{"text": "⬅️ Назад", "callback_data": "menu:main"}],
-            ]}
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "📝 Управление текстом:", "reply_markup": kb})
-
-        case ["text", "list"]:
-            texts = BookText.objects.order_by("-id")[:10]
-            if not texts:
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "В базе пока нет текстов."})
-                return
-            btns = [[{"text": f"📖 {t.author} — {t.book_title[:25]}", "callback_data": f"text:pick:{t.id}"}] for t in texts]
-            btns.append([{"text": "⬅️ Назад", "callback_data": "menu:text"}])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "Выберите текст:", "reply_markup": {"inline_keyboard": btns}})
+            _send_text_list(chat_id)
 
         case ["text", "pick", tid]:
             if book := BookText.objects.filter(id=int(tid)).first():
@@ -237,43 +237,35 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 user.save(update_fields=["selected_text", "state", "updated_at"])
                 send_main_menu(user, f"✅ Выбран текст: <b>{book.author} — {book.book_title}</b>")
 
+        case ["text", "random"]:
+            _propose_random_text(user)
+
         case ["text", "upload"]:
             user.state = "WAIT_TEXT"
             user.save(update_fields=["state", "updated_at"])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "✍️ Отправьте текст на английском:"})
-
-        case ["text", "search"]:
-            user.state = "WAIT_BOOK_QUERY"
-            user.save(update_fields=["state", "updated_at"])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "🔍 Введите автора или книгу на английском:"})
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "✍️ Отправьте свой текст на английском языке:"})
 
         case ["menu", "confirm"]:
             if not user.selected_photo or not user.selected_text:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
                 return
             p, t = user.selected_photo, user.selected_text
-            preview = (
+            caption = (
                 f"📋 <b>ПРОВЕРКА ПЕРЕД ГЕНЕРАЦИЕЙ</b>\n\n"
-                f"🖼 <b>Фото:</b> {p.title}\n"
+                f"🖼 <b>Героиня:</b> {p.title}\n"
                 f"📖 <b>Книга:</b> {t.author} — {t.book_title}\n\n"
-                f"<i>«{t.text_en}»</i>"
+                f"<i>«{t.text_en[:700]}»</i>"
             )
             kb = {"inline_keyboard": [
                 [{"text": "✅ Создать", "callback_data": "run:generate"}],
                 [{"text": "⬅️ Назад", "callback_data": "menu:main"}],
             ]}
-            tg_post("sendMessage", {"chat_id": chat_id, "text": preview, "parse_mode": "HTML", "reply_markup": kb})
+            tg_send_photo(chat_id, p.image.path, caption, reply_markup=kb)
 
         case ["run", "generate"]:
             if user.selected_photo and user.selected_text:
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~15 сек)..."})
-                t = threading.Thread(
-                    target=_bg_render,
-                    args=(user.id, user.selected_photo.id, user.selected_text.id),
-                )
-                t.start()
-
-
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~3–5 сек)..."})
+                _run_render(user.id, user.selected_photo.id, user.selected_text.id)
 
         case ["video", "list"]:
             videos = GeneratedVideo.objects.filter(user=user).order_by("-id")[:10]
@@ -300,11 +292,4 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
 
                 if v.tg_file_id:
                     tg_post("sendVideo", {"chat_id": chat_id, "video": v.tg_file_id, "caption": caption, "parse_mode": "HTML"})
-                elif v.video_file:
-                    with open(v.video_file.path, "rb") as vf:
-                        requests.post(
-                            f"{API_BASE}/sendVideo",
-                            data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
-                            files={"video": vf},
-                            timeout=60,
-                        )
+
