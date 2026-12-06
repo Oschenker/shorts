@@ -16,6 +16,20 @@ API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 FILE_BASE = "https://api.telegram.org/file/bot{BOT_TOKEN}"
 
 
+CALLBACK_LABELS = {
+    "menu:main": "Главное меню",
+    "menu:photo": "Выбор фото",
+    "photo:list": "Список фото",
+    "photo:upload": "Загрузка нового фото",
+    "menu:text": "Выбор текста",
+    "text:list": "Список текстов",
+    "text:upload": "Ввод нового текста",
+    "text:search": "Поиск по книгам",
+    "menu:confirm": "Проверка перед запуском",
+    "run:generate": "Запуск генерации видео",
+    "video:list": "Архив видео",
+}
+
 def tg_post(method: str, payload: dict):
     requests.post(f"{API_BASE}/{method}", json=payload, timeout=15)
 
@@ -143,7 +157,8 @@ def handle_text(msg: dict, text: str):
 
 
 def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
-    tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
+    label = CALLBACK_LABELS.get(data, "Выбрано")
+    tg_post("answerCallbackQuery", {"callback_query_id": cb_id, "text": label})
     user = get_user(from_user, chat_id)
 
     match data.split(":"):
