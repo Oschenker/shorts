@@ -5,8 +5,8 @@ import re
 import subprocess
 import tempfile
 
-import edge_tts
 import requests
+from gtts import gTTS
 
 VOICE = "en-US-AvaNeural"
 
@@ -32,12 +32,18 @@ def _build_srt(text: str, duration: float, srt_out: str):
         f.write("\n".join(lines))
 
 
-async def _tts_async(text: str, audio_out: str):
-    communicate = edge_tts.Communicate(text, VOICE, rate="-5%", pitch="-2Hz")
-    with open(audio_out, "wb") as f:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
+# async def _tts_async(text: str, audio_out: str):
+#     communicate = edge_tts.Communicate(text, VOICE, rate="-5%", pitch="-2Hz")
+#     with open(audio_out, "wb") as f:
+#         async for chunk in communicate.stream():
+#             if chunk["type"] == "audio":
+#                 f.write(chunk["data"])
+
+
+
+def _tts_sync(text: str, audio_out: str):
+    tts = gTTS(text=text, lang="en", tld="com", slow=False)
+    tts.save(audio_out)
 
 
 def render_pipeline_video(image_path: str, text_en: str) -> str:
@@ -47,7 +53,7 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
     srt_path = os.path.join(tmp_dir, "subs.srt")
     video_path = os.path.join(tmp_dir, "out.mp4")
 
-    asyncio.run(_tts_async(text_en, audio_path))
+    _tts_sync(text_en, audio_path)
 
     dur_cmd = [
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
