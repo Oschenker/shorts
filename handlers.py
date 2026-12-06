@@ -1,9 +1,11 @@
 import json
 import os
 import shutil
+
 import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
+
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
 from shorts.services import get_random_emotional_excerpt, render_pipeline_video
 
@@ -11,8 +13,8 @@ BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", "
 SITE_DOMAIN = "https://oschenker.ru"
 
 TG_API_HOST = "https://telegram.org"
-API_BASE = f"{TG_API_HOST}/bot{BOT_TOKEN}"
-FILE_BASE = f"{TG_API_HOST}/file/bot{BOT_TOKEN}"
+API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
 
 SESSION = requests.Session()
 
