@@ -1,0 +1,40 @@
+from django.db import models
+
+
+class HeroPhoto(models.Model):
+    title = models.CharField("Имя героини / название", max_length=100)
+    image = models.ImageField("Фото (9:16)", upload_to="reels/heroes/")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.title
+
+
+class BookText(models.Model):
+    author = models.CharField("Автор", max_length=150, default="Classic Author")
+    book_title = models.CharField("Произведение", max_length=200, default="Selected Works")
+    publisher = models.CharField("Издатель", max_length=150, blank=True)
+    amazon_url = models.URLField("Ссылка Amazon", blank=True)
+    text_en = models.TextField("Отрывок на английском")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.author} — {self.book_title}"
+
+
+class TgUser(models.Model):
+    chat_id = models.BigIntegerField("Chat ID", unique=True)
+    username = models.CharField("Username (@)", max_length=150, blank=True, null=True)
+    first_name = models.CharField("Имя в ТГ", max_length=150, blank=True, null=True)
+    state = models.CharField("Текущий шаг", max_length=50, default="IDLE")
+    selected_photo = models.ForeignKey(
+        HeroPhoto, verbose_name="Последнее фото", null=True, blank=True, on_delete=models.SET_NULL
+    )
+    selected_text = models.ForeignKey(
+        BookText, verbose_name="Последний текст", null=True, blank=True, on_delete=models.SET_NULL
+    )
+    updated_at = models.DateTimeField("Последняя активность", auto_now=True)
+
+    def __str__(self):
+        tag = f"@{self.username}" if self.username else str(self.chat_id)
+        return f"{self.first_name or 'User'} ({tag})"
