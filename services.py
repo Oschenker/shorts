@@ -103,15 +103,20 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
 
     srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
     filters = [
-        "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
-        "eq=contrast=1.06:brightness=-0.02:saturation=1.12",
+        # 1. Масштабируем с запасом 10% (792x1408) и плавно двигаем/приближаем кадр (наезд-откат без zoompan)
+        "scale=792:1408:force_original_aspect_ratio=increase,crop=792:1408",
+        "crop=720:1280:'36+24*sin(t*0.7)':'64+40*cos(t*0.5)'",
+        # 2. Световые акценты: мягкое мерцание теплого света (как от камина/свечи) + киношный контраст
+        "eq=contrast=1.07:saturation=1.15:brightness='0.025*sin(t*2.8)':eval=frame",
+        "colorbalance=rs=0.04:gs=0.01:bs=-0.03",
         "vignette=PI/4",
+        # 3. Субтитры
         f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'",
     ]
 
     cmd = [
         "ffmpeg", "-y", "-threads", "1",
-        "-loop", "1", "-framerate", "12", "-i", image_path,
+        "-loop", "1", "-framerate", "24", "-i", image_path,
         "-i", audio_path,
         "-vf", ",".join(filters),
         "-map", "0:v:0", "-map", "1:a:0",
