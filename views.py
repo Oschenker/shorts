@@ -16,6 +16,9 @@ class WebhookView(View):
 
     def post(self, request, *args, **kwargs):
         update = json.loads(request.body.decode("utf-8"))
+
+        for k,v in update.items():
+            logger.debug(f"{k}:{v}")
         match update:
             case {"message": {"text": "/start", **msg}}:
                 handle_start(msg)
