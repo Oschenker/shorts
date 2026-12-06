@@ -33,7 +33,7 @@ def _dispatch_update(update: dict):
 
 
 @method_decorator(csrf_exempt, name="dispatch")
-class TelegramWebhookView(View):
+class WebhookView(View):
 
     def post(self, request, *args, **kwargs):
         try:
