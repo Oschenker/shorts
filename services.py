@@ -61,8 +61,7 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
         "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
         "zoompan=z='min(zoom+0.0007,1.12)':d=900:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25",
         "eq=contrast=1.05:brightness=-0.02:saturation=1.1",
-        f"subtitles='{srt_escaped}':force_style='FontName=DejaVu Sans,FontSize=14,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=65'",
+        f"subtitles={srt_escaped}:force_style='FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=65'",
     ]
 
     cmd = [
@@ -75,8 +74,11 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
         "-shortest", video_path,
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg error: {res.stderr[-400:]}")
     return video_path
+
 
 
 def search_gutenberg_excerpt(query: str) -> dict | None:
