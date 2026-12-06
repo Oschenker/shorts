@@ -72,32 +72,40 @@ def send_main_menu(user: TgUser, prefix: str = ""):
 
 
 def _bg_render(user_id: int, photo_id: int, book_id: int):
-    user = TgUser.objects.get(id=user_id)
-    photo = HeroPhoto.objects.get(id=photo_id)
-    book = BookText.objects.get(id=book_id)
-
     try:
-        video_path = render_pipeline_video(photo.image.path, book.text_en)
-        caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
+        user = TgUser.objects.get(id=user_id)
+        photo = HeroPhoto.objects.get(id=photo_id)
+        book = BookText.objects.get(id=book_id)
 
-        with open(video_path, "rb") as vf:
-            resp = requests.post(
-                f"{API_BASE}/sendVideo",
-                data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
-                files={"video": vf},
-                timeout=60,
-            ).json()
+        try:
+            video_path = render_pipeline_video(photo.image.path, book.text_en)
+            caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
 
-        tg_file_id = resp.get("result", {}).get("video", {}).get("file_id", "")
+            with open(video_path, "rb") as vf:
+                resp = requests.post(
+                    f"{API_BASE}/sendVideo",
+                    data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
+                    files={"video": vf},
+                    timeout=60,
+                ).json()
 
-        # Сохраняем видео в базу Django
-        gen_video = GeneratedVideo(user=user, photo=photo, book=book, tg_file_id=tg_file_id)
-        with open(video_path, "rb") as vf:
-            gen_video.video_file.save(f"reel_{user.chat_id}_{gen_video.id or 'new'}.mp4", File(vf), save=True)
+            tg_file_id = resp.get("result", {}).get("video", {}).get("file_id", "")
 
-        shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
+            # Сохраняем видео в базу Django
+            gen_video = GeneratedVideo(user=user, photo=photo, book=book, tg_file_id=tg_file_id)
+            with open(video_path, "rb") as vf:
+                gen_video.video_file.save(f"reel_{user.chat_id}_{gen_video.id or 'new'}.mp4", File(vf), save=True)
+
+            shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
+        except Exception as e:
+            tg_post("sendMessage", {"chat_id": user.chat_id, "text": f"❌ Ошибка рендера: {e}"})
     except Exception as e:
-        tg_post("sendMessage", {"chat_id": user.chat_id, "text": f"❌ Ошибка рендера: {e}"})
+        import traceback
+        traceback.print_exc()
+        # Пытаемся отправить ошибку пользователю в ТГ
+        u = TgUser.objects.filter(id=user_id).first()
+        if u:
+            tg_post("sendMessage", {"chat_id": u.chat_id, "text": f"❌ Ошибка рендера: {e}"})
 
 
 def handle_start(msg: dict):
