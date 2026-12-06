@@ -38,3 +38,15 @@ class TgUser(models.Model):
     def __str__(self):
         tag = f"@{self.username}" if self.username else str(self.chat_id)
         return f"{self.first_name or 'User'} ({tag})"
+
+class GeneratedVideo(models.Model):
+    user = models.ForeignKey(TgUser, verbose_name="Пользователь", on_delete=models.CASCADE, related_name="videos")
+    photo = models.ForeignKey(HeroPhoto, verbose_name="Фото", null=True, blank=True, on_delete=models.SET_NULL)
+    book = models.ForeignKey(BookText, verbose_name="Текст", null=True, blank=True, on_delete=models.SET_NULL)
+    video_file = models.FileField("Видеофайл (MP4)", upload_to="reels/videos/")
+    tg_file_id = models.CharField("Telegram File ID", max_length=255, blank=True)
+    created_at = models.DateTimeField("Дата создания", auto_now_add=True)
+
+    def __str__(self):
+        title = self.book.book_title if self.book else "Ролик"
+        return f"{title} ({self.created_at:%d.%m %H:%M})"

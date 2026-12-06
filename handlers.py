@@ -4,9 +4,10 @@ import threading
 
 import requests
 from django.conf import settings
+from django.core.files import File
 from django.core.files.base import ContentFile
 
-from shorts.models import BookText, HeroPhoto, TgUser
+from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
 
 from .services import render_pipeline_video, search_gutenberg_excerpt
 
@@ -50,25 +51,39 @@ def send_main_menu(user: TgUser, prefix: str = ""):
             [{"text": "🖼 Выбрать фото", "callback_data": "menu:photo"}],
             [{"text": "📝 Выбрать текст", "callback_data": "menu:text"}],
             [{"text": "🚀 Создать видео", "callback_data": "menu:confirm"}],
+            [{"text": "🎞 Мои видео", "callback_data": "video:list"}],
         ]
     }
     tg_post("sendMessage", {"chat_id": user.chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
-def _bg_render(chat_id: int, image_path: str, book: BookText):
+def _bg_render(user_id: int, photo_id: int, book_id: int):
+    user = TgUser.objects.get(id=user_id)
+    photo = HeroPhoto.objects.get(id=photo_id)
+    book = BookText.objects.get(id=book_id)
+
     try:
-        video_path = render_pipeline_video(image_path, book.text_en)
+        video_path = render_pipeline_video(photo.image.path, book.text_en)
         caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
+
         with open(video_path, "rb") as vf:
-            requests.post(
+            resp = requests.post(
                 f"{API_BASE}/sendVideo",
-                data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+                data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
                 files={"video": vf},
                 timeout=60,
-            )
+            ).json()
+
+        tg_file_id = resp.get("result", {}).get("video", {}).get("file_id", "")
+
+        # Сохраняем видео в базу Django
+        gen_video = GeneratedVideo(user=user, photo=photo, book=book, tg_file_id=tg_file_id)
+        with open(video_path, "rb") as vf:
+            gen_video.video_file.save(f"reel_{user.chat_id}_{gen_video.id or 'new'}.mp4", File(vf), save=True)
+
         shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
     except Exception as e:
-        tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка рендера: {e}"})
+        tg_post("sendMessage", {"chat_id": user.chat_id, "text": f"❌ Ошибка рендера: {e}"})
 
 
 def handle_start(msg: dict):
@@ -223,7 +238,41 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~15 сек)..."})
                 threading.Thread(
                     target=_bg_render,
-                    args=(chat_id, user.selected_photo.image.path, user.selected_text),
+                    args=(user.id, user.selected_photo.id, user.selected_text.id),
                     daemon=True,
                 ).start()
 
+
+        case ["video", "list"]:
+            videos = GeneratedVideo.objects.filter(user=user).order_by("-id")[:10]
+            if not videos:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "У вас пока нет сгенерированных видео."})
+                return
+            btns = [
+                [{
+                    "text": f"🎬 {v.book.book_title[:22] if v.book else 'Видео'} ({v.created_at:%d.%m %H:%M})",
+                    "callback_data": f"video:show:{v.id}"
+                }]
+                for v in videos
+            ]
+            btns.append([{"text": "⬅️ Назад", "callback_data": "menu:main"}])
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "🎞 Ваши последние видео:", "reply_markup": {"inline_keyboard": btns}})
+
+        case ["video", "show", vid]:
+            if v := GeneratedVideo.objects.filter(id=int(vid), user=user).first():
+                caption = (
+                    f"🎬 <b>Архивный ролик</b> ({v.created_at:%d.%m.%Y %H:%M})\n"
+                    f"📖 {v.book.author} — <i>{v.book.book_title}</i>\n"
+                    f"🔗 {v.book.amazon_url}"
+                ) if v.book else "🎬 <b>Архивный ролик</b>"
+
+                if v.tg_file_id:
+                    tg_post("sendVideo", {"chat_id": chat_id, "video": v.tg_file_id, "caption": caption, "parse_mode": "HTML"})
+                elif v.video_file:
+                    with open(v.video_file.path, "rb") as vf:
+                        requests.post(
+                            f"{API_BASE}/sendVideo",
+                            data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+                            files={"video": vf},
+                            timeout=60,
+                        )
