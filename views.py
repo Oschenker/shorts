@@ -15,8 +15,8 @@ logger = getLogger(__name__)
 
 
 def _dispatch_update(update: dict):
-    close_old_connections()
     try:
+        close_old_connections()
         match update:
             case {"message": {"text": "/start", **msg}}:
                 handle_start(msg)
