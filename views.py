@@ -1,4 +1,5 @@
 import json
+from logging import getLogger
 
 from django.http import HttpResponse
 from django.utils.decorators import method_decorator
@@ -7,11 +8,13 @@ from django.views.decorators.csrf import csrf_exempt
 
 from shorts.handlers import handle_callback, handle_photo, handle_start, handle_text
 
+logger = getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class WebhookView(View):
     def post(self, request, *args, **kwargs):
         update = json.loads(request.body.decode("utf-8"))
+        logger.debug(update)
         match update:
             case {"message": {"text": "/start", **msg}}:
                 handle_start(msg)
