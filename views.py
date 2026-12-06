@@ -36,9 +36,13 @@ def _dispatch_update(update: dict):
 class TelegramWebhookView(View):
 
     def post(self, request, *args, **kwargs):
-        update = json.loads(request.body.decode("utf-8"))
-        logger.debug(update)
-        threading.Thread(target=_dispatch_update, args=(update,)).start()
+        try:
+            update = json.loads(request.body.decode("utf-8"))
+            logger.debug(update)
+            threading.Thread(target=_dispatch_update, args=(update,)).start()
+        except Exception:
+            import traceback
+            print(traceback.format_exc(), flush=True)
         return HttpResponse(status=200)
 
     def get(self, request, *args, **kwargs):
