@@ -12,6 +12,7 @@ logger = getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class WebhookView(View):
+
     def post(self, request, *args, **kwargs):
         update = json.loads(request.body.decode("utf-8"))
         match update:

@@ -9,12 +9,11 @@ from django.core.files.base import ContentFile
 from django.db import close_old_connections
 
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
-
-from .services import render_pipeline_video, search_gutenberg_excerpt
+from shorts.services import render_pipeline_video, search_gutenberg_excerpt
 
 BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
-FILE_BASE = "https://api.telegram.org/file/bot{BOT_TOKEN}"
+FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
 
 
 CALLBACK_LABELS = {
@@ -80,29 +79,29 @@ def _bg_render(user_id: int, photo_id: int, book_id: int):
         book = BookText.objects.get(id=book_id)
 
         video_path = render_pipeline_video(photo.image.path, book.text_en)
-        caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
+        caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>"
 
         with open(video_path, "rb") as vf:
-            resp = requests.post(
+            raw_resp = requests.post(
                 f"{API_BASE}/sendVideo",
                 data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
                 files={"video": vf},
-                timeout=60,
-            ).json()
+                timeout=90,
+            )
 
-        tg_file_id = resp.get("result", {}).get("video", {}).get("file_id", "")
+        if not raw_resp.ok:
+            raise RuntimeError(f"Telegram sendVideo error {raw_resp.status_code}: {raw_resp.text}")
 
-        gen_video = GeneratedVideo.objects.create(
+        tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
+
+        # Сохраняем в БД только метаданные и tg_file_id, без хранения MP4 на диске
+        GeneratedVideo.objects.create(
             user=user, photo=photo, book=book, tg_file_id=tg_file_id
         )
-        with open(video_path, "rb") as vf:
-            gen_video.video_file.save(f"reel_{user.chat_id}_{gen_video.id}.mp4", File(vf), save=True)
-
         shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
     except Exception as e:
         import traceback
-        err_trace = traceback.format_exc()
-        print(err_trace, flush=True)
+        print(traceback.format_exc(), flush=True)
         u = TgUser.objects.filter(id=user_id).first()
         if u:
             tg_post("sendMessage", {"chat_id": u.chat_id, "text": f"❌ Ошибка рендера:\n{e}"})

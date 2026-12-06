@@ -58,22 +58,23 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
 
     srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
     filters = [
-        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
-        "zoompan=z='min(zoom+0.0007,1.12)':d=900:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25",
+        "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
+        "zoompan=z='min(zoom+0.0007,1.10)':d=900:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=25",
         "eq=contrast=1.05:brightness=-0.02:saturation=1.1",
-        f"subtitles={srt_escaped}:force_style='FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=65'",
+        f"subtitles={srt_escaped}:force_style='FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'",
     ]
 
     cmd = [
-        "ffmpeg", "-y",
+        "ffmpeg", "-y", "-threads", "1",
         "-loop", "1", "-i", image_path,
         "-i", audio_path,
         "-vf", ",".join(filters),
         "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
-        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
         "-shortest", video_path,
     ]
+
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg error: {res.stderr[-400:]}")
@@ -83,7 +84,7 @@ def render_pipeline_video(image_path: str, text_en: str) -> str:
 
 def search_gutenberg_excerpt(query: str) -> dict | None:
     """Ищет книгу на английском в Project Gutenberg и вырезает связный отрывок ~45-55 слов."""
-    api_url = "https:" + "https://gutendex.com"
+    api_url = "https://gutendex.com/books/"
     resp = requests.get(api_url, params={"search": query, "languages": "en"}, timeout=15).json()
     results = resp.get("results", [])
     if not results:
@@ -114,7 +115,7 @@ def search_gutenberg_excerpt(query: str) -> dict | None:
             "must be in want of a wife. However little known the feelings or views of such a man may be."
         )
 
-    amz_prefix = "https:" + "https://amazon.com"
+    amz_prefix = "https://amazon.com/s?k="
     return {
         "author": author,
         "book_title": title,
