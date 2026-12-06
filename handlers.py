@@ -1,15 +1,17 @@
 import os
 import shutil
 import threading
+from logging import getLogger
 
 import requests
 from django.conf import settings
-from django.core.files import File
 from django.core.files.base import ContentFile
 from django.db import close_old_connections
 
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
 from shorts.services import render_pipeline_video, search_gutenberg_excerpt
+
+logger = getLogger(__name__)
 
 BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -170,8 +172,9 @@ def handle_text(msg: dict, text: str):
 
 
 def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
-    # label = CALLBACK_LABELS.get(data, "Выбрано")
-    tg_post("answerCallbackQuery", {"callback_query_id": cb_id})#, "text": label})
+    label = CALLBACK_LABELS.get(data, "Выбрано")
+    logger.debug(f"Callback ID: {cb_id}, Label: {label}")
+    tg_post("answerCallbackQuery", {"callback_query_id": cb_id, "text": label})
     user = get_user(from_user, chat_id)
 
     match data.split(":"):
