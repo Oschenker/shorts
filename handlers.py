@@ -261,11 +261,12 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
         case ["run", "generate"]:
             if user.selected_photo and user.selected_text:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~15 сек)..."})
-                threading.Thread(
+                t = threading.Thread(
                     target=_bg_render,
                     args=(user.id, user.selected_photo.id, user.selected_text.id),
-                    daemon=True,
-                ).start()
+                )
+                t.start()
+
 
 
         case ["video", "list"]:
