@@ -30,8 +30,12 @@ CALLBACK_LABELS = {
     "video:list": "Архив видео",
 }
 
+SESSION = requests.Session()
+
+
 def tg_post(method: str, payload: dict):
-    requests.post(f"{API_BASE}/{method}", json=payload, timeout=15)
+    SESSION.post(f"{API_BASE}/{method}", json=payload, timeout=10)
+
 
 
 def get_user(from_user: dict, chat_id: int) -> TgUser:
@@ -166,8 +170,8 @@ def handle_text(msg: dict, text: str):
 
 
 def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
-    label = CALLBACK_LABELS.get(data, "Выбрано")
-    tg_post("answerCallbackQuery", {"callback_query_id": cb_id, "text": label})
+    # label = CALLBACK_LABELS.get(data, "Выбрано")
+    tg_post("answerCallbackQuery", {"callback_query_id": cb_id})#, "text": label})
     user = get_user(from_user, chat_id)
 
     match data.split(":"):
