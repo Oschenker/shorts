@@ -1,4 +1,5 @@
 import json
+import time
 from logging import getLogger
 
 from django.http import HttpResponse
@@ -23,6 +24,8 @@ class WebhookView(View):
             case {"message": {"text": text, **msg}}:
                 handle_text(msg, text)
             case {"callback_query": {"id": cb_id, "data": data, "message": {"chat": {"id": chat_id}}, **cb}}:
+                t0 = time.perf_counter()
+                logger.debug(f"CB [{data}] total time: {time.perf_counter() - t0:.3f}s", flush=True)
                 handle_callback(cb_id, chat_id, cb.get("from", {}), data)
 
         return HttpResponse(status=200)
