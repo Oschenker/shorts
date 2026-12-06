@@ -7,9 +7,10 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 
 from shorts.models import BookText, HeroPhoto, TgUser
+
 from .services import render_pipeline_video, search_gutenberg_excerpt
 
-BOT_TOKEN = getattr(settings, "MY_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
+BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 FILE_BASE = "https://api.telegram.org/file/bot{BOT_TOKEN}"
 
