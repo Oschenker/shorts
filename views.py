@@ -38,6 +38,7 @@ class TelegramWebhookView(View):
 
     def post(self, request, *args, **kwargs):
         update = json.loads(request.body.decode("utf-8"))
+        logger.debug(update)
         threading.Thread(target=_dispatch_update, args=(update,)).start()
         return HttpResponse(status=200)
 
