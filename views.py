@@ -1,6 +1,5 @@
 import json
 import threading
-import time
 from logging import getLogger
 
 from django.db import close_old_connections
@@ -26,7 +25,7 @@ def _dispatch_update(update: dict):
                 handle_text(msg, text)
             case {"callback_query": {"id": cb_id, "data": data, "message": {"chat": {"id": chat_id}}, **cb}}:
                 handle_callback(cb_id, chat_id, cb.get("from", {}), data)
-    except Exception as e:
+    except Exception:
         import traceback
         print(f"WEBHOOK WORKER ERROR:\n{traceback.format_exc()}", flush=True)
     finally:
