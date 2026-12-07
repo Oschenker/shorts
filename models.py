@@ -5,7 +5,6 @@ from django.utils import timezone
 class HeroPhoto(models.Model):
     title = models.CharField("Имя героини / название", max_length=100)
     image = models.ImageField("Фото (9:16)", upload_to="reels/heroes/")
-    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -18,6 +17,7 @@ class BookText(models.Model):
     publisher = models.CharField("Издатель", max_length=150, blank=True)
     amazon_url = models.URLField("Ссылка Amazon", blank=True)
     text_en = models.TextField("Отрывок на английском")
+    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
