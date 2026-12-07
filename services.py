@@ -13,7 +13,8 @@ from django.core.files.base import ContentFile
 PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 TTS_MODEL = "elevenlabs/eleven-v4"
-VIDEO_MODEL = "bytedance/seedance-2.5-flash"    
+# VIDEO_MODEL = "bytedance/seedance-2.5-flash"
+VIDEO_MODEL = "bytedance/seedance-2.0-fast"
 
 AMAZON_HOST = "https://www.amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
