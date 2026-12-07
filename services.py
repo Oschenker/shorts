@@ -142,6 +142,7 @@ def _generate_seedance_video(
     }
     payload = {
         "model": VIDEO_MODEL,
+        "generate_audio": False,
         "prompt": (
             "The young woman from the reference image speaks emotionally and naturally "
             "in sync with the audio track, soft warm lighting, cinematic shallow depth of field, "
@@ -236,12 +237,21 @@ def render_pipeline_video(
         public_image_url = f"{base_url}{gen_video.photo.image.url}"
         public_audio_url = f"{base_url}{book.audio_file.url}"
 
-        _generate_seedance_video(
-            image_url=public_image_url,
-            audio_url=public_audio_url,
-            duration_sec=duration,
-            raw_video_out=tmp_raw_video_path,
-        )
+        for attempt in range(2):
+            try:
+                _generate_seedance_video(
+                    image_url=public_image_url,
+                    audio_url=public_audio_url,
+                    duration_sec=duration,
+                    raw_video_out=tmp_raw_video_path,
+                )
+                break
+            except RuntimeError as err:
+                if "copyright restrictions" in str(err) and attempt == 0:
+                    time.sleep(2)
+                    continue
+                raise
+
         cmd = [
             "ffmpeg", "-y", "-threads", "1",
             "-i", tmp_raw_video_path,
