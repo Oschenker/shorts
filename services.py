@@ -88,6 +88,17 @@ def _build_srt(text: str, duration: float, srt_out: str):
     with open(srt_out, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
+def _clip_text_for_tts(text: str, max_chars: int = 185) -> str:
+    clean = " ".join(text.split())
+    if len(clean) <= max_chars:
+        return clean
+    chunk = clean[:max_chars]
+    for sep in (". ", "! ", "? ", "; ", ", "):
+        idx = chunk.rfind(sep)
+        if idx >= 80:
+            return chunk[: idx + 1].strip()
+    return chunk.rsplit(" ", 1)[0].strip() + "."
+
 
 def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
 
@@ -123,7 +134,8 @@ def _generate_seedance_video(
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
         raise RuntimeError("ProxyAPI VIDEO error - не заданы LLM_API_KEY или LLM_BASE_URL")
 
-    target_duration = 5 #min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
+    # target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
+    target_duration = min(15, max(5, math.ceil(duration_sec)))
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {PROXYAPI_KEY}",
@@ -187,7 +199,7 @@ def render_pipeline_video(
 ) -> str:
     """Генерирует озвучку и видео по записям HeroPhoto/BookText, сохраняя пути в GeneratedVideo."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
-    text_en = gen_video.book.text_en
+    text_en = _clip_text_for_tts(gen_video.book.text_en, max_chars=185)
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_audio:
         tmp_audio_path = tmp_audio.name
