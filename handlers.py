@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 
 import requests
 from django.conf import settings
@@ -55,10 +54,12 @@ def send_main_menu(user: TgUser, prefix: str = ""):
         f"{user.selected_text.author} — {user.selected_text.book_title}"
         if user.selected_text else "❌ Не выбран"
     )
+
     msg = (f"{prefix}\n\n" if prefix else "") + (
         f"🎬 <b>Конвейер генерации видео</b>\n"
         f"🖼 <b>Текущее фото:</b> {photo_name}\n"
-        f"📖 <b>Текущий текст:</b> {text_name}\n\n"
+        f"📖 <b>Текущий текст:</b> {text_name}\n"
+        f"{user.get_limit_info()}\n"
         f"Выберите действие:"
     )
     kb = {
@@ -110,7 +111,16 @@ def _propose_random_text(user: TgUser):
 
 
 def _run_render(user_id: int, photo_id: int, book_id: int):
+    gen_video = None
     try:
+        user = TgUser.objects.get(id=user_id)
+        if not user.can_generate_video():
+            tg_post("sendMessage", {
+                "chat_id": user.chat_id,
+                "text": f"⛔ Лимит в {user.FREE_GENERATIONS_LIMIT} бесплатные генерации исчерпан.",
+            })
+            return
+
         user = TgUser.objects.get(id=user_id)
         photo = HeroPhoto.objects.get(id=photo_id)
         book = BookText.objects.get(id=book_id)
@@ -134,11 +144,23 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
         tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
         gen_video.tg_file_id = tg_file_id
         gen_video.save(update_fields=["tg_file_id"])
+
     except Exception as e:
         import traceback
         print(traceback.format_exc(), flush=True)
+        if gen_video is not None and not gen_video.video_file:
+            gen_video.delete()
         if u := TgUser.objects.filter(id=user_id).first():
-            tg_post("sendMessage", {"chat_id": u.chat_id, "text": f"❌ Ошибка рендера:\n{e}"})
+            err_text = str(e)
+            if "may contain real person" in err_text:
+                user_msg = (
+                    "⚠️ <b>Не удалось создать видео</b>\n\n"
+                    "Вы загрузили фото реального человека. "
+                    "Создание видео возможно только на основе рисунка или генерированного персонажа."
+                )
+            else:
+                user_msg = f"❌ Ошибка рендера:\n{err_text}"
+            tg_post("sendMessage", {"chat_id": u.chat_id, "text": user_msg, "parse_mode": "HTML"})
 
 
 def handle_inline_query(iq_id: str, from_user: dict, query: str):
@@ -250,6 +272,18 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             tg_post("sendMessage", {"chat_id": chat_id, "text": "✍️ Отправьте свой текст на английском языке:"})
 
         case ["menu", "confirm"]:
+
+            if not user.can_generate_video():
+                tg_post("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": (
+                        f"⛔ Вы использовали все <b>{user.FREE_GENERATIONS_LIMIT} бесплатные генерации</b>.\n"
+                        f"Для продолжения оформите подписку."
+                    ),
+                    "parse_mode": "HTML",
+                })
+                return
+
             if not user.selected_photo or not user.selected_text:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
                 return
@@ -267,12 +301,28 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             tg_send_photo(chat_id, p.image.path, caption, reply_markup=kb)
 
         case ["run", "generate"]:
+
+            if not user.can_generate_video():
+                tg_post("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": (
+                        f"⛔ Вы использовали все <b>{user.FREE_GENERATIONS_LIMIT} бесплатные генерации</b>.\n"
+                        f"Для продолжения оформите подписку."
+                    ),
+                    "parse_mode": "HTML",
+                })
+                return
+
+            if not user.selected_photo or not user.selected_text:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
+                return
+
             if user.selected_photo and user.selected_text:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~30–60 сек)..."})
                 _run_render(user.id, user.selected_photo.id, user.selected_text.id)
 
         case ["video", "list"]:
-            videos = GeneratedVideo.objects.filter(user=user).order_by("-id")[:10]
+            videos = GeneratedVideo.objects.filter(user=user).exclude(video_file="").order_by("-id")[:10]
             if not videos:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "У вас пока нет сгенерированных видео."})
                 return

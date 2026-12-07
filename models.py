@@ -1,9 +1,11 @@
 from django.db import models
+from django.utils import timezone
 
 
 class HeroPhoto(models.Model):
     title = models.CharField("Имя героини / название", max_length=100)
     image = models.ImageField("Фото (9:16)", upload_to="reels/heroes/")
+    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -23,6 +25,9 @@ class BookText(models.Model):
 
 
 class TgUser(models.Model):
+
+    FREE_GENERATIONS_LIMIT = 3
+
     chat_id = models.BigIntegerField("Chat ID", unique=True)
     username = models.CharField("Username (@)", max_length=150, blank=True, null=True)
     first_name = models.CharField("Имя в ТГ", max_length=150, blank=True, null=True)
@@ -33,7 +38,25 @@ class TgUser(models.Model):
     selected_text = models.ForeignKey(
         BookText, verbose_name="Последний текст", null=True, blank=True, on_delete=models.SET_NULL
     )
+    subscribed_until = models.DateTimeField("Подписка активна до", null=True, blank=True)
     updated_at = models.DateTimeField("Последняя активность", auto_now=True)
+
+    @property
+    def has_active_subscription(self) -> bool:
+        return bool(self.subscribed_until and self.subscribed_until > timezone.now())
+
+    def get_free_generations_left(self) -> int:
+        used = self.videos.exclude(video_file="").count()
+        return max(0, self.FREE_GENERATIONS_LIMIT - used)
+
+    def can_generate_video(self) -> bool:
+        return self.has_active_subscription or self.get_free_generations_left() > 0
+
+    def get_limit_info(self) -> str:
+        if self.has_active_subscription:
+            return f"💎 <b>Подписка активна</b> до {self.subscribed_until:%d.%m.%Y}\n"
+        left = self.get_free_generations_left()
+        return f"🎁 <b>Бесплатных генераций:</b> {left} из {self.FREE_GENERATIONS_LIMIT}\n"
 
     def __str__(self):
         tag = f"@{self.username}" if self.username else str(self.chat_id)

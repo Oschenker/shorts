@@ -211,23 +211,30 @@ def render_pipeline_video(
         tmp_out_video_path = tmp_out_video.name
 
     try:
-        # 1. Озвучка -> сохраняем в MEDIA_ROOT и фиксируем путь в GeneratedVideo.audio_file
-        _tts_sync(text_en, tmp_audio_path, voice_id=voice_id)
-        with open(tmp_audio_path, "rb") as f:
-            gen_video.audio_file.save(f"voice_{gen_video.pk}.mp3", ContentFile(f.read()), save=True)
+        book = gen_video.book
+
+        # 1. Берем кэшированную озвучку из BookText или генерируем новую
+        if not book.audio_file or not os.path.exists(book.audio_file.path):
+            _tts_sync(text_en, tmp_audio_path, voice_id=voice_id)
+            with open(tmp_audio_path, "rb") as f:
+                book.audio_file.save(f"book_voice_{book.pk}.mp3", ContentFile(f.read()), save=True)
+
+        if not gen_video.audio_file:
+            gen_video.audio_file = book.audio_file
+            gen_video.save(update_fields=["audio_file"])
 
         # 2. Длительность и субтитры
         dur_cmd = [
             "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", gen_video.audio_file.path,
+            "-of", "default=noprint_wrappers=1:nokey=1", book.audio_file.path,
         ]
         duration = float(subprocess.check_output(dur_cmd).decode().strip())
         _build_srt(text_en, duration, tmp_srt_path)
         srt_escaped = tmp_srt_path.replace("\\", "/").replace(":", "\\:")
 
-        # 3. Генерация видео по публичным URL из БД (или локальный фолбэк)
+        # 3. Генерация видео по публичным URL из БД
         public_image_url = f"{base_url}{gen_video.photo.image.url}"
-        public_audio_url = f"{base_url}{gen_video.audio_file.url}"
+        public_audio_url = f"{base_url}{book.audio_file.url}"
 
         _generate_seedance_video(
             image_url=public_image_url,
@@ -238,7 +245,7 @@ def render_pipeline_video(
         cmd = [
             "ffmpeg", "-y", "-threads", "1",
             "-i", tmp_raw_video_path,
-            "-i", gen_video.audio_file.path,
+            "-i", book.audio_file.path,
             "-vf", (
                 f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
                 f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,"
