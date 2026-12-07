@@ -135,7 +135,7 @@ def _generate_seedance_video(
         raise RuntimeError("ProxyAPI VIDEO error - не заданы LLM_API_KEY или LLM_BASE_URL")
 
     # target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
-    target_duration = min(15, max(5, math.ceil(duration_sec)))
+    target_duration = min(15, max(5, round(duration_sec)))
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {PROXYAPI_KEY}",
@@ -146,7 +146,8 @@ def _generate_seedance_video(
         "prompt": (
             "The young woman from the reference image speaks emotionally and naturally "
             "in sync with the audio track, soft warm lighting, cinematic shallow depth of field, "
-            "cozy blurred background with subtle warm bokeh lights, natural eye contact and breathing"
+            "cozy blurred background with subtle warm bokeh lights, natural eye contact and breathing, "
+            "closes her mouth gently and smiles softly at the very end when finishing speaking"
         ),
         "resolution": "720p",
         "aspect_ratio": "9:16",
