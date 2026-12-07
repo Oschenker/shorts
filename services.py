@@ -5,7 +5,6 @@ import re
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
@@ -16,9 +15,6 @@ PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 TTS_MODEL = "elevenlabs/eleven-v4"
 VIDEO_MODEL = "bytedance/seedance-2.5-flash"    
-
-_parts = urlsplit(PROXYAPI_BASE_URL)
-PROXYAPI_HOST = f"{_parts.scheme}://{_parts.netloc}" if _parts.netloc else ""
 
 AMAZON_HOST = "https://www.amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
@@ -95,10 +91,8 @@ def _build_srt(text: str, duration: float, srt_out: str):
 
 def _tts_sync(text: str, audio_out: str, voice_id: str = "rachel"):
 
-    if not PROXYAPI_KEY:
-        tts = gTTS(text=text, lang="en", tld="com", slow=False)
-        tts.save(audio_out)
-        return
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
 
     resp = requests.post(
         f"{PROXYAPI_BASE_URL}/audio/speech",
@@ -126,8 +120,8 @@ def _generate_seedance_video(
     duration_sec: float,
     raw_video_out: str,
 ):
-    if not PROXYAPI_KEY or not PROXYAPI_HOST:
-        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("ProxyAPI VIDEO error - не заданы LLM_API_KEY или LLM_BASE_URL")
 
     target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
     headers = {
@@ -150,7 +144,7 @@ def _generate_seedance_video(
         ],
     }
 
-    resp = requests.post(f"{PROXYAPI_HOST}/v1/videos", headers=headers, json=payload, timeout=30)
+    resp = requests.post(f"{PROXYAPI_BASE_URL}/videos", headers=headers, json=payload, timeout=30)
     if resp.status_code not in (200, 201):
         raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
@@ -188,11 +182,11 @@ def _generate_seedance_video(
 
 def render_pipeline_video(
     gen_video,
-    site_base_url: str = settings.SITE_BASE_URL.rstrip("/"),
+    site_base_url: str | None = None,
     voice_id: str = "rachel",
 ) -> str:
     """Генерирует озвучку и видео по записям HeroPhoto/BookText, сохраняя пути в GeneratedVideo."""
-    base_url = site_base_url.rstrip("/")
+    base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
     text_en = gen_video.book.text_en
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_audio:
@@ -220,51 +214,32 @@ def render_pipeline_video(
         srt_escaped = tmp_srt_path.replace("\\", "/").replace(":", "\\:")
 
         # 3. Генерация видео по публичным URL из БД (или локальный фолбэк)
-        if PROXYAPI_KEY:
-            public_image_url = f"{base_url}{gen_video.photo.image.url}"
-            public_audio_url = f"{base_url}{gen_video.audio_file.url}"
+        public_image_url = f"{base_url}{gen_video.photo.image.url}"
+        public_audio_url = f"{base_url}{gen_video.audio_file.url}"
 
-            _generate_seedance_video(
-                image_url=public_image_url,
-                audio_url=public_audio_url,
-                duration_sec=duration,
-                raw_video_out=tmp_raw_video_path,
-            )
-            cmd = [
-                "ffmpeg", "-y", "-threads", "1",
-                "-i", tmp_raw_video_path,
-                "-i", gen_video.audio_file.path,
-                "-vf", (
-                    f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
-                    f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,"
-                    f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'"
-                ),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                "-shortest", tmp_out_video_path,
-            ]
-        else:
-            filters = [
-                "scale=792:1408:force_original_aspect_ratio=increase,crop=792:1408",
-                "crop=720:1280:'36+24*sin(t*0.7)':'64+40*cos(t*0.5)'",
-                "eq=contrast=1.07:saturation=1.15:brightness='0.025*sin(t*2.8)':eval=frame",
-                "colorbalance=rs=0.04:gs=0.01:bs=-0.03",
-                "vignette=PI/4",
-                f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'",
-            ]
-            cmd = [
-                "ffmpeg", "-y", "-threads", "1",
-                "-loop", "1", "-framerate", "24", "-i", gen_video.photo.image.path,
-                "-i", gen_video.audio_file.path,
-                "-vf", ",".join(filters),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
-                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                "-shortest", tmp_out_video_path,
-            ]
+        _generate_seedance_video(
+            image_url=public_image_url,
+            audio_url=public_audio_url,
+            duration_sec=duration,
+            raw_video_out=tmp_raw_video_path,
+        )
+        cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            "-i", tmp_raw_video_path,
+            "-i", gen_video.audio_file.path,
+            "-vf", (
+                f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
+                f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,"
+                f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'"
+            ),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+            "-shortest", tmp_out_video_path,
+        ]
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+
+        res = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"FFmpeg error: {res.stderr[-400:]}")
 
