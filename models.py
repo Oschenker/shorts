@@ -43,6 +43,7 @@ class GeneratedVideo(models.Model):
     user = models.ForeignKey(TgUser, verbose_name="Пользователь", on_delete=models.CASCADE, related_name="videos")
     photo = models.ForeignKey(HeroPhoto, verbose_name="Фото", null=True, blank=True, on_delete=models.SET_NULL)
     book = models.ForeignKey(BookText, verbose_name="Текст", null=True, blank=True, on_delete=models.SET_NULL)
+    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
     video_file = models.FileField("Видеофайл (MP4)", upload_to="reels/videos/")
     tg_file_id = models.CharField("Telegram File ID", max_length=255, blank=True)
     created_at = models.DateTimeField("Дата создания", auto_now_add=True)

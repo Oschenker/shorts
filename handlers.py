@@ -115,7 +115,9 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
         photo = HeroPhoto.objects.get(id=photo_id)
         book = BookText.objects.get(id=book_id)
 
-        video_path = render_pipeline_video(photo.image.path, book.text_en)
+        gen_video = GeneratedVideo.objects.create(user=user, photo=photo, book=book)
+        video_path = render_pipeline_video(gen_video, site_base_url=SITE_DOMAIN)
+
         caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
 
         with open(video_path, "rb") as vf:
@@ -130,8 +132,8 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
             raise RuntimeError(f"Telegram sendVideo error {raw_resp.status_code}: {raw_resp.text}")
 
         tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
-        GeneratedVideo.objects.create(user=user, photo=photo, book=book, tg_file_id=tg_file_id)
-        shutil.rmtree(os.path.dirname(video_path), ignore_errors=True)
+        gen_video.tg_file_id = tg_file_id
+        gen_video.save(update_fields=["tg_file_id"])
     except Exception as e:
         import traceback
         print(traceback.format_exc(), flush=True)
@@ -266,7 +268,7 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
 
         case ["run", "generate"]:
             if user.selected_photo and user.selected_text:
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~3–5 сек)..."})
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚙️ Запущен конвейер сборки ролика (~30–60 сек)..."})
                 _run_render(user.id, user.selected_photo.id, user.selected_text.id)
 
         case ["video", "list"]:
