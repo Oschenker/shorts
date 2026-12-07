@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
@@ -15,6 +16,9 @@ PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 TTS_MODEL = "elevenlabs/eleven-v4"
 VIDEO_MODEL = "bytedance/seedance-2.5-flash"    
+
+_parts = urlsplit(PROXYAPI_BASE_URL)
+PROXYAPI_HOST = f"{_parts.scheme}://{_parts.netloc}" if _parts.netloc else ""
 
 AMAZON_HOST = "https://www.amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
@@ -89,7 +93,8 @@ def _build_srt(text: str, duration: float, srt_out: str):
         f.write("\n".join(lines))
 
 
-def _tts_sync(text: str, audio_out: str, voice_id: str = "21m00Tcm4TlvDq8ikWAM"):
+def _tts_sync(text: str, audio_out: str, voice_id: str = "rachel"):
+
     if not PROXYAPI_KEY:
         tts = gTTS(text=text, lang="en", tld="com", slow=False)
         tts.save(audio_out)
@@ -109,7 +114,7 @@ def _tts_sync(text: str, audio_out: str, voice_id: str = "21m00Tcm4TlvDq8ikWAM")
         timeout=60,
     )
     if resp.status_code != 200:
-        raise RuntimeError(f"ProxyAPI TTS error {resp.status_code}: {resp.text[:300]}")
+        raise RuntimeError(f"ProxyAPI TTS error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
     with open(audio_out, "wb") as f:
         f.write(resp.content)
@@ -121,6 +126,9 @@ def _generate_seedance_video(
     duration_sec: float,
     raw_video_out: str,
 ):
+    if not PROXYAPI_KEY or not PROXYAPI_HOST:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+
     target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
     headers = {
         "Content-Type": "application/json",
@@ -142,18 +150,19 @@ def _generate_seedance_video(
         ],
     }
 
-    resp = requests.post(f"{PROXYAPI_BASE_URL}/videos", headers=headers, json=payload, timeout=30)
+    resp = requests.post(f"{PROXYAPI_HOST}/v1/videos", headers=headers, json=payload, timeout=30)
     if resp.status_code not in (200, 201):
-        raise RuntimeError(f"ProxyAPI Video start error {resp.status_code}: {resp.text[:300]}")
+        raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
-    video_id = resp.json().get("id")
-    if not video_id:
-        raise RuntimeError(f"ProxyAPI Video missing id: {resp.text[:300]}")
+    job = resp.json()
+    polling_url = job.get("polling_url")
+    if not polling_url:
+        raise RuntimeError(f"ProxyAPI Video missing polling_url: {job}")
 
     deadline = time.time() + 300
     while time.time() < deadline:
         time.sleep(5)
-        st_resp = requests.get(f"{PROXYAPI_BASE_URL}/videos/{video_id}", headers=headers, timeout=20)
+        st_resp = requests.get(polling_url, headers=headers, timeout=20)
         if not st_resp.ok:
             continue
         data = st_resp.json()
@@ -163,11 +172,15 @@ def _generate_seedance_video(
         if status in ("failed", "error"):
             raise RuntimeError(f"ProxyAPI Video failed: {data}")
     else:
-        raise TimeoutError(f"ProxyAPI Video generation timed out for id={video_id}")
+        raise TimeoutError(f"ProxyAPI Video generation timed out: {polling_url}")
 
-    content_resp = requests.get(f"{PROXYAPI_BASE_URL}/videos/{video_id}/content", headers=headers, timeout=120)
+    unsigned_urls = data.get("unsigned_urls") or []
+    if not unsigned_urls:
+        raise RuntimeError(f"ProxyAPI Video missing unsigned_urls: {data}")
+
+    content_resp = requests.get(unsigned_urls[0], headers=headers, timeout=120)
     if not content_resp.ok:
-        raise RuntimeError(f"ProxyAPI Video download error {content_resp.status_code}")
+        raise RuntimeError(f"ProxyAPI Video download error {content_resp.status_code} [{unsigned_urls[0]}]")
 
     with open(raw_video_out, "wb") as f:
         f.write(content_resp.content)
@@ -176,7 +189,7 @@ def _generate_seedance_video(
 def render_pipeline_video(
     gen_video,
     site_base_url: str = settings.SITE_BASE_URL.rstrip("/"),
-    voice_id: str = "21m00Tcm4TlvDq8ikWAM",
+    voice_id: str = "rachel",
 ) -> str:
     """Генерирует озвучку и видео по записям HeroPhoto/BookText, сохраняя пути в GeneratedVideo."""
     base_url = site_base_url.rstrip("/")
