@@ -14,7 +14,7 @@ PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 TTS_MODEL = "elevenlabs/eleven-v4"
 # VIDEO_MODEL = "bytedance/seedance-2.5-flash"
-VIDEO_MODEL = "bytedance/seedance-2.0-fast"
+VIDEO_MODEL = "bytedance/seedance-2.0-mini"
 
 AMAZON_HOST = "https://www.amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
@@ -123,7 +123,7 @@ def _generate_seedance_video(
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
         raise RuntimeError("ProxyAPI VIDEO error - не заданы LLM_API_KEY или LLM_BASE_URL")
 
-    target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
+    target_duration = 5 #min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {PROXYAPI_KEY}",
