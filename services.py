@@ -95,7 +95,7 @@ def _tts_sync(text: str, audio_out: str, voice_id: str = "rachel"):
         raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
 
     resp = requests.post(
-        f"{PROXYAPI_BASE_URL}/audio/speech",
+        f"{PROXYAPI_BASE_URL}audio/speech",
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {PROXYAPI_KEY}",
@@ -144,7 +144,7 @@ def _generate_seedance_video(
         ],
     }
 
-    resp = requests.post(f"{PROXYAPI_BASE_URL}/videos", headers=headers, json=payload, timeout=30)
+    resp = requests.post(f"{PROXYAPI_BASE_URL}videos", headers=headers, json=payload, timeout=30)
     if resp.status_code not in (200, 201):
         raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
