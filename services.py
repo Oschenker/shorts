@@ -9,7 +9,6 @@ import time
 import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
-from gtts import gTTS
 
 PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
@@ -89,7 +88,7 @@ def _build_srt(text: str, duration: float, srt_out: str):
         f.write("\n".join(lines))
 
 
-def _tts_sync(text: str, audio_out: str, voice_id: str = "nova"):
+def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
 
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
         raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
@@ -183,7 +182,7 @@ def _generate_seedance_video(
 def render_pipeline_video(
     gen_video,
     site_base_url: str | None = None,
-    voice_id: str = "nova",
+    voice_id: str = "sarah",
 ) -> str:
     """Генерирует озвучку и видео по записям HeroPhoto/BookText, сохраняя пути в GeneratedVideo."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
