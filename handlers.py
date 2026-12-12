@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
-from shorts.services import get_random_emotional_excerpt, render_pipeline_video
+from shorts.services import get_random_emotional_excerpt, render_pipeline_video, stylize_photo_to_3d
 
 BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 SITE_DOMAIN = "https://oschenker.ru"
@@ -62,17 +62,22 @@ def send_main_menu(user: TgUser, prefix: str = ""):
         f"{user.get_limit_info()}\n"
         f"Выберите действие:"
     )
-    kb = {
-        "inline_keyboard": [
-            [
-                {"text": "🖼 Выбрать фото", "switch_inline_query_current_chat": "heroes"},
-                {"text": "⬆️ Новое фото", "callback_data": "photo:upload"},
-            ],
-            [{"text": "📝 Выбрать текст", "callback_data": "menu:text"}],
-            [{"text": "🚀 Создать видео", "callback_data": "menu:confirm"}],
-            [{"text": "🎞 Мои видео", "callback_data": "video:list"}],
-        ]
-    }
+    rows = [
+        [
+            {"text": "🖼 Выбрать фото", "switch_inline_query_current_chat": "heroes"},
+            {"text": "⬆️ Новое фото", "callback_data": "photo:upload"},
+        ],
+    ]
+    if user.selected_photo:
+        rows.append([{"text": "🎨 Сделать Арт из фото", "callback_data": "photo:stylize"}])
+
+    rows.extend([
+        [{"text": "📝 Выбрать текст", "callback_data": "menu:text"}],
+        [{"text": "🚀 Создать видео", "callback_data": "menu:confirm"}],
+        [{"text": "🎞 Мои видео", "callback_data": "video:list"}],
+    ])
+    kb = {"inline_keyboard": rows}
+
     tg_post("sendMessage", {"chat_id": user.chat_id, "text": msg, "parse_mode": "HTML", "reply_markup": kb})
 
 
@@ -252,6 +257,29 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             user.state = "WAIT_PHOTO"
             user.save(update_fields=["state", "updated_at"])
             tg_post("sendMessage", {"chat_id": chat_id, "text": "📸 Отправьте портретное фото героини в этот чат:"})
+
+        case ["photo", "stylize"]:
+            if not user.selected_photo:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите или загрузите фото!"})
+                return
+            src_photo = user.selected_photo
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "🎨 Генерирую 3D-арт персонажа (~15–20 сек)..."})
+            try:
+                png_bytes = stylize_photo_to_3d(src_photo.image.path)
+                styled_hero = HeroPhoto(title=f"{src_photo.title} (Art)")
+                styled_hero.image.save(f"hero_art_{src_photo.id}.png", ContentFile(png_bytes), save=True)
+
+                user.selected_photo = styled_hero
+                user.save(update_fields=["selected_photo", "updated_at"])
+                tg_send_photo(
+                    chat_id,
+                    styled_hero.image.path,
+                    "✨ <b>Арт-персонаж готов и выбран!</b>\nТеперь можно запускать генерацию видео.",
+                    reply_markup={"inline_keyboard": [[{"text": "🚀 В главное меню", "callback_data": "menu:main"}]]},
+                )
+            except Exception as e:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка стилизации:\n{e}"})
+
 
         case ["menu", "text"]:
             _send_text_list(chat_id)

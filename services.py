@@ -1,3 +1,4 @@
+import base64
 import math
 import os
 import random
@@ -88,16 +89,27 @@ def _build_srt(text: str, duration: float, srt_out: str):
     with open(srt_out, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-def _clip_text_for_tts(text: str, max_chars: int = 185) -> str:
+def _split_text_chunks(text: str, max_chunk_chars: int = 185, max_chunks: int = 2) -> list[str]:
     clean = " ".join(text.split())
-    if len(clean) <= max_chars:
-        return clean
-    chunk = clean[:max_chars]
-    for sep in (". ", "! ", "? ", "; ", ", "):
-        idx = chunk.rfind(sep)
-        if idx >= 80:
-            return chunk[: idx + 1].strip()
-    return chunk.rsplit(" ", 1)[0].strip() + "."
+    chunks = []
+    while clean and len(chunks) < max_chunks:
+        if len(clean) <= max_chunk_chars:
+            chunks.append(clean)
+            break
+        part = clean[:max_chunk_chars]
+        cut = -1
+        for sep in (". ", "! ", "? ", "; ", ", "):
+            idx = part.rfind(sep)
+            if idx >= 60:
+                cut = idx + 1
+                break
+        if cut == -1:
+            cut = part.rfind(" ")
+            if cut == -1:
+                cut = max_chunk_chars
+        chunks.append(clean[:cut].strip())
+        clean = clean[cut:].strip()
+    return chunks
 
 
 def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
@@ -194,92 +206,162 @@ def _generate_seedance_video(
         f.write(content_resp.content)
 
 
+def stylize_photo_to_3d(image_path: str) -> bytes:
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+
+    with open(image_path, "rb") as img_file:
+        resp = requests.post(
+            f"{PROXYAPI_BASE_URL}/images/edits",
+            headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
+            files={"image": ("portrait.jpg", img_file, "image/jpeg")},
+            data={
+                "model": "gpt-image-1",
+                "prompt": (
+                    "Stylized 3D animated character portrait inspired by this person, "
+                    "semi-realistic Pixar and stylized digital illustration style, "
+                    "preserving hair, facial features, expression and clothing, "
+                    "soft cinematic studio lighting, warm bokeh background, vertical 9:16 portrait, "
+                    "clearly stylized digital art, not a photograph"
+                ),
+                "size": "1024x1536",
+            },
+            timeout=120,
+        )
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
+
+    data = resp.json()
+    img_b64 = data["data"][0]["b64_json"]
+    return base64.b64decode(img_b64)
+
+
+def _get_media_duration(file_path: str) -> float:
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", file_path,
+    ]).decode().strip()
+    return float(out)
+
+
 def render_pipeline_video(
     gen_video,
     site_base_url: str | None = None,
     voice_id: str = "sarah",
 ) -> str:
-    """Генерирует озвучку и видео по записям HeroPhoto/BookText, сохраняя пути в GeneratedVideo."""
+    """Генерирует озвучку и видео (1 сегмент до 15с или склейка 2 сегментов до 30с), сохраняя в БД."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
-    text_en = _clip_text_for_tts(gen_video.book.text_en, max_chars=185)
+    book = gen_video.book
+    chunks = _split_text_chunks(book.text_en, max_chunk_chars=185, max_chunks=2)
+    full_text_en = " ".join(chunks)
 
-    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_audio:
-        tmp_audio_path = tmp_audio.name
-    with tempfile.NamedTemporaryFile(suffix=".srt", delete=False) as tmp_srt:
-        tmp_srt_path = tmp_srt.name
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp_raw_video:
-        tmp_raw_video_path = tmp_raw_video.name
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp_out_video:
-        tmp_out_video_path = tmp_out_video.name
-
+    temp_files = []
     try:
-        book = gen_video.book
-
-        # 1. Берем кэшированную озвучку из BookText или генерируем новую
-        if not book.audio_file or not os.path.exists(book.audio_file.path):
-            _tts_sync(text_en, tmp_audio_path, voice_id=voice_id)
-            with open(tmp_audio_path, "rb") as f:
-                book.audio_file.save(f"book_voice_{book.pk}.mp3", ContentFile(f.read()), save=True)
-
-        if not gen_video.audio_file:
-            gen_video.audio_file = book.audio_file
-            gen_video.save(update_fields=["audio_file"])
-
-        # 2. Длительность и субтитры
-        dur_cmd = [
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", book.audio_file.path,
-        ]
-        duration = float(subprocess.check_output(dur_cmd).decode().strip())
-        _build_srt(text_en, duration, tmp_srt_path)
-        srt_escaped = tmp_srt_path.replace("\\", "/").replace(":", "\\:")
-
-        # 3. Генерация видео по публичным URL из БД
         public_image_url = f"{base_url}{gen_video.photo.image.url}"
-        public_audio_url = f"{base_url}{book.audio_file.url}"
+        segment_videos = []
+        segment_audios = []
 
-        for attempt in range(2):
-            try:
-                _generate_seedance_video(
-                    image_url=public_image_url,
-                    audio_url=public_audio_url,
-                    duration_sec=duration,
-                    raw_video_out=tmp_raw_video_path,
-                )
-                break
-            except RuntimeError as err:
-                if "copyright restrictions" in str(err) and attempt == 0:
-                    time.sleep(2)
-                    continue
-                raise
+        for idx, chunk_text in enumerate(chunks, start=1):
+            with tempfile.NamedTemporaryFile(suffix=f"_s{idx}.mp3", delete=False) as f_aud:
+                seg_aud_path = f_aud.name
+            with tempfile.NamedTemporaryFile(suffix=f"_raw{idx}.mp4", delete=False) as f_raw:
+                seg_raw_path = f_raw.name
+            with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
+                seg_sync_path = f_sync.name
+            temp_files.extend([seg_aud_path, seg_raw_path, seg_sync_path])
 
-        cmd = [
+            # 1. Озвучиваем сегмент
+            _tts_sync(chunk_text, seg_aud_path, voice_id=voice_id)
+            seg_dur = _get_media_duration(seg_aud_path)
+
+            # Временно сохраняем аудио сегмента в gen_video.audio_file, чтобы отдать публичный URL в Seedance
+            with open(seg_aud_path, "rb") as f:
+                gen_video.audio_file.save(f"seg_{gen_video.pk}_{idx}.mp3", ContentFile(f.read()), save=True)
+            public_seg_audio_url = f"{base_url}{gen_video.audio_file.url}"
+
+            # 2. Генерируем видеосегмент (с 1 повтором при ложном copyright-фильтре)
+            for attempt in range(2):
+                try:
+                    _generate_seedance_video(
+                        image_url=public_image_url,
+                        audio_url=public_seg_audio_url,
+                        duration_sec=seg_dur,
+                        raw_video_out=seg_raw_path,
+                    )
+                    break
+                except RuntimeError as err:
+                    if "copyright restrictions" in str(err) and attempt == 0:
+                        time.sleep(2)
+                        continue
+                    raise
+
+            # 3. Подгоняем сегмент ровно под длину его аудио и единое разрешение 720x1280
+            res_seg = subprocess.run([
+                "ffmpeg", "-y", "-threads", "1",
+                "-i", seg_raw_path, "-i", seg_aud_path,
+                "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+                "-shortest", seg_sync_path,
+            ], capture_output=True, text=True, check=False)
+            if res_seg.returncode != 0:
+                raise RuntimeError(f"FFmpeg segment {idx} error: {res_seg.stderr[-300:]}")
+
+            segment_videos.append(seg_sync_path)
+            segment_audios.append(seg_aud_path)
+
+        # 4. Склеиваем сегменты (если их 2) и сохраняем итоговый общий MP3 в BookText
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f_merged:
+            merged_video_path = f_merged.name
+        with tempfile.NamedTemporaryFile(suffix=".srt", delete=False) as f_srt:
+            srt_path = f_srt.name
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f_out:
+            final_video_path = f_out.name
+        temp_files.extend([merged_video_path, srt_path, final_video_path])
+
+        if len(segment_videos) == 1:
+            merged_video_path = segment_videos[0]
+        else:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f_list:
+                concat_list_path = f_list.name
+                for sv in segment_videos:
+                    f_list.write(f"file '{sv}'\n")
+            temp_files.append(concat_list_path)
+
+            res_cat = subprocess.run([
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list_path,
+                "-c", "copy", merged_video_path,
+            ], capture_output=True, text=True, check=False)
+            if res_cat.returncode != 0:
+                raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
+
+        # 5. Накладываем общие субтитры поверх склеенного ролика
+        total_duration = _get_media_duration(merged_video_path)
+        _build_srt(full_text_en, total_duration, srt_path)
+        srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
+
+        res_final = subprocess.run([
             "ffmpeg", "-y", "-threads", "1",
-            "-i", tmp_raw_video_path,
-            "-i", book.audio_file.path,
+            "-i", merged_video_path,
             "-vf", (
-                f"scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
                 f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,"
                 f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'"
             ),
-            "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
-            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-            "-shortest", tmp_out_video_path,
-        ]
+            "-c:a", "copy", final_video_path,
+        ], capture_output=True, text=True, check=False)
+        if res_final.returncode != 0:
+            raise RuntimeError(f"FFmpeg subtitles error: {res_final.stderr[-300:]}")
 
-
-        res = subprocess.run(cmd, check=False, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"FFmpeg error: {res.stderr[-400:]}")
-
-        # 4. Сохраняем готовое видео в GeneratedVideo.video_file
-        with open(tmp_out_video_path, "rb") as f:
+        # 6. Сохраняем финальный MP4 в GeneratedVideo.video_file
+        with open(final_video_path, "rb") as f:
             gen_video.video_file.save(f"reel_{gen_video.pk}.mp4", ContentFile(f.read()), save=True)
 
         return gen_video.video_file.path
     finally:
-        for p in (tmp_audio_path, tmp_srt_path, tmp_raw_video_path, tmp_out_video_path):
+        for p in temp_files:
             if os.path.exists(p):
                 os.remove(p)
 
