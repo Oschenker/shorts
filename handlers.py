@@ -6,7 +6,13 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
-from shorts.services import get_random_emotional_excerpt, render_pipeline_video, stylize_photo_to_3d
+from shorts.services import (
+    MAX_TOTAL_CHARS,
+    _split_text_chunks,
+    get_random_emotional_excerpt,
+    render_pipeline_video,
+    stylize_photo_to_3d,
+)
 
 BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 SITE_DOMAIN = "https://oschenker.ru"
@@ -138,6 +144,19 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
         if not gen_video:
             gen_video = GeneratedVideo.objects.create(user=user, photo=photo, book=book)
 
+        def upload_audio_cb(local_path: str, idx: int, total: int) -> str:
+            cap = f"🎙 <b>Озвучка части {idx}/{total}</b>"
+            with open(local_path, "rb") as af:
+                r = SESSION.post(
+                    f"{API_BASE}/sendAudio",
+                    data={"chat_id": user.chat_id, "caption": cap, "parse_mode": "HTML"},
+                    files={"audio": af},
+                    timeout=60,
+                )
+            if not r.ok:
+                raise RuntimeError(f"Telegram audio upload error {r.status_code}: {r.text}")
+            return r.json()["result"]["audio"]["file_id"]
+
         def upload_segment_cb(local_path: str, idx: int, total: int) -> str:
             cap = (
                 f"🎞 <b>Часть {idx}/{total} готова</b>, собираю финал..."
@@ -164,6 +183,7 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
             gen_video=gen_video,
             upload_segment_cb=upload_segment_cb,
             download_segment_cb=download_segment_cb,
+            upload_audio_cb=upload_audio_cb,
             site_base_url=SITE_DOMAIN,
         )
 
@@ -278,8 +298,20 @@ def handle_text(msg: dict, text: str):
         user.selected_text = book
         user.state = "IDLE"
         user.save(update_fields=["selected_text", "state", "updated_at"])
-        send_main_menu(user, "✅ Новый текст сохранен и выбран!")
+
+        if len(clean_text) > MAX_TOTAL_CHARS:
+            trimmed_preview = " ".join(_split_text_chunks(clean_text))
+            prefix = (
+                f"⚠️ <b>Текст длинноват для 30 сек</b> ({len(clean_text)} симв. при лимите {MAX_TOTAL_CHARS}).\n"
+                f"В ролик войдёт сокращённый вариант с сохранением концовки:\n"
+                f"<i>«{trimmed_preview}»</i>"
+            )
+        else:
+            prefix = f"✅ Новый текст сохранён и выбран ({len(clean_text)} симв., уложится в 30 сек)!"
+
+        send_main_menu(user, prefix)
         return
+
 
     send_main_menu(user)
 
@@ -357,12 +389,18 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
                 return
             p, t = user.selected_photo, user.selected_text
+            actual_text = " ".join(_split_text_chunks(t.text_en))
+            warn_note = (
+                f"\n\n⚠️ <i>Исходный текст ({len(t.text_en)} симв.) сокращён до 30 сек с сохранением призыва.</i>"
+                if len(t.text_en.strip()) > MAX_TOTAL_CHARS else ""
+            )
             caption = (
                 f"📋 <b>ПРОВЕРКА ПЕРЕД ГЕНЕРАЦИЕЙ</b>\n\n"
                 f"🖼 <b>Героиня:</b> {p.title}\n"
                 f"📖 <b>Книга:</b> {t.author} — {t.book_title}\n\n"
-                f"<i>«{t.text_en[:700]}»</i>"
+                f"<i>«{actual_text}»</i>{warn_note}"
             )
+
             kb = {"inline_keyboard": [
                 [{"text": "✅ Создать", "callback_data": "run:generate"}],
                 [{"text": "⬅️ Назад", "callback_data": "menu:main"}],

@@ -83,6 +83,7 @@ class VideoSegment(models.Model):
     audio_file = models.FileField("Транзитная озвучка (MP3)", upload_to="reels/segments/", blank=True)
     external_job_id = models.CharField("ID задачи ProxyAPI", max_length=120, blank=True)
     polling_url = models.URLField("URL статуса ProxyAPI", max_length=500, blank=True)
+    audio_tg_file_id = models.CharField("Telegram File ID озвучки", max_length=255, blank=True)
     segment_tg_file_id = models.CharField("Telegram File ID сегмента", max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -19,6 +19,10 @@ TTS_MODEL = "elevenlabs/eleven-v4"
 # VIDEO_MODEL = "bytedance/seedance-2.5-flash"
 VIDEO_MODEL = "bytedance/seedance-2.0-mini"
 
+MAX_CHUNK_CHARS = 210
+MAX_CHUNKS = 2
+MAX_TOTAL_CHARS = MAX_CHUNK_CHARS * MAX_CHUNKS  # 420 символов (~28–30 сек)
+
 AMAZON_HOST = "https://www.amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
 
@@ -91,27 +95,38 @@ def _build_srt(text: str, duration: float, srt_out: str):
     with open(srt_out, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-def _split_text_chunks(text: str, max_chunk_chars: int = 185, max_chunks: int = 2) -> list[str]:
+
+def _split_text_chunks(text: str, max_chunk_chars: int = MAX_CHUNK_CHARS, max_chunks: int = MAX_CHUNKS) -> list[str]:
     clean = " ".join(text.split())
-    chunks = []
-    while clean and len(chunks) < max_chunks:
-        if len(clean) <= max_chunk_chars:
-            chunks.append(clean)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", clean) if s.strip()]
+    if len(sentences) <= 1:
+        return [clean[:max_chunk_chars]]
+
+    cta = sentences[-1]
+    body = sentences[:-1]
+    total_limit = max_chunk_chars * max_chunks
+
+    selected = []
+    cur_len = len(cta) + 1
+    for s in body:
+        if cur_len + len(s) + 1 <= total_limit:
+            selected.append(s)
+            cur_len += len(s) + 1
+        else:
             break
-        part = clean[:max_chunk_chars]
-        cut = -1
-        for sep in (". ", "! ", "? ", "; ", ", "):
-            idx = part.rfind(sep)
-            if idx >= 60:
-                cut = idx + 1
-                break
-        if cut == -1:
-            cut = part.rfind(" ")
-            if cut == -1:
-                cut = max_chunk_chars
-        chunks.append(clean[:cut].strip())
-        clean = clean[cut:].strip()
-    return chunks
+    selected.append(cta)
+
+    chunks = []
+    current = ""
+    for s in selected:
+        if len(chunks) + 1 < max_chunks and current and len(current) + len(s) + 1 > max_chunk_chars:
+            chunks.append(current.strip())
+            current = s
+        else:
+            current = f"{current} {s}".strip()
+    if current:
+        chunks.append(current.strip())
+    return chunks[:max_chunks]
 
 
 def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
@@ -264,12 +279,13 @@ def render_pipeline_video(
     gen_video,
     upload_segment_cb,
     download_segment_cb,
+    upload_audio_cb=None,
     site_base_url: str | None = None,
     voice_id: str = "sarah",
 ) -> str:
     """Собирает 15–30с ролик по сегментам с сохранением всех промежуточных активов в БД и Telegram."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
-    chunks = _split_text_chunks(gen_video.book.text_en, max_chunk_chars=185, max_chunks=2)
+    chunks = _split_text_chunks(gen_video.book.text_en)
     total_chunks = len(chunks)
     full_text_en = " ".join(chunks)
 
@@ -304,6 +320,10 @@ def render_pipeline_video(
                 _tts_sync(seg.text_chunk, tmp_aud_path, voice_id=voice_id)
                 with open(tmp_aud_path, "rb") as f:
                     seg.audio_file.save(f"seg_{gen_video.pk}_{idx}.mp3", ContentFile(f.read()), save=True)
+
+                if upload_audio_cb and not seg.audio_tg_file_id:
+                    seg.audio_tg_file_id = upload_audio_cb(seg.audio_file.path, idx, total_chunks)
+                    seg.save(update_fields=["audio_tg_file_id"])
 
             seg_dur = _get_media_duration(seg.audio_file.path)
             public_seg_audio_url = f"{base_url}{seg.audio_file.url}"
@@ -359,18 +379,18 @@ def render_pipeline_video(
         if len(segment_videos) == 1:
             merged_video_path = segment_videos[0]
         else:
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f_list:
-                concat_list_path = f_list.name
-                for sv in segment_videos:
-                    f_list.write(f"file '{sv}'\n")
-            temp_files.append(concat_list_path)
-
             res_cat = subprocess.run([
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list_path,
-                "-c", "copy", merged_video_path,
+                "ffmpeg", "-y", "-threads", "1",
+                "-i", segment_videos[0], "-i", segment_videos[1],
+                "-filter_complex", "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[outv][outa]",
+                "-map", "[outv]", "-map", "[outa]",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+                "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+                merged_video_path,
             ], capture_output=True, text=True, check=False)
             if res_cat.returncode != 0:
                 raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
+
 
         total_duration = _get_media_duration(merged_video_path)
         _build_srt(full_text_en, total_duration, srt_path)
