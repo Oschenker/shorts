@@ -9,6 +9,7 @@ from shorts.models import BookAudioSegment, BookText, GeneratedVideo, HeroPhoto,
 from shorts.services import (
     MAX_TOTAL_CHARS,
     _split_text_chunks,
+    compress_text_via_llm,
     get_random_emotional_excerpt,
     render_pipeline_video,
     stylize_photo_to_3d,
@@ -296,6 +297,30 @@ def handle_text(msg: dict, text: str):
         return
 
     if user.state == "WAIT_TEXT":
+        if len(clean_text) > MAX_TOTAL_CHARS:
+            est_sec = round(len(clean_text) / 12.0)
+            book = BookText.objects.create(
+                author="Custom Author",
+                book_title=f"Длинный отрывок #{BookText.objects.count() + 1}",
+                text_en=clean_text,
+            )
+            kb = {"inline_keyboard": [
+                [{"text": "✨ Сократить через ИИ до 30 сек", "callback_data": f"text:shorten:{book.id}"}],
+                [{"text": "✍️ Отправить другой текст", "callback_data": "text:upload"}],
+            ]}
+            tg_post("sendMessage", {
+                "chat_id": user.chat_id,
+                "text": (
+                    f"⚠️ <b>Текст не поместится в 30 секунд.</b>\n\n"
+                    f"Сейчас: <b>{len(clean_text)} симв.</b> (~{est_sec} сек речи)\n"
+                    f"Максимум: <b>{MAX_TOTAL_CHARS} симв.</b> (~28–30 сек)\n\n"
+                    f"Пришлите укороченный вариант вручную или нажмите кнопку ниже, чтобы ИИ сжал текст с сохранением концовки:"
+                ),
+                "parse_mode": "HTML",
+                "reply_markup": kb,
+            })
+            return
+
         book = BookText.objects.create(
             author="Custom Author",
             book_title=f"Отрывок #{BookText.objects.count() + 1}",
@@ -304,20 +329,8 @@ def handle_text(msg: dict, text: str):
         user.selected_text = book
         user.state = "IDLE"
         user.save(update_fields=["selected_text", "state", "updated_at"])
-
-        if len(clean_text) > MAX_TOTAL_CHARS:
-            trimmed_preview = " ".join(_split_text_chunks(clean_text))
-            prefix = (
-                f"⚠️ <b>Текст длинноват для 30 сек</b> ({len(clean_text)} симв. при лимите {MAX_TOTAL_CHARS}).\n"
-                f"В ролик войдёт сокращённый вариант с сохранением концовки:\n"
-                f"<i>«{trimmed_preview}»</i>"
-            )
-        else:
-            prefix = f"✅ Новый текст сохранён и выбран ({len(clean_text)} симв., уложится в 30 сек)!"
-
-        send_main_menu(user, prefix)
+        send_main_menu(user, f"✅ Текст принят ({len(clean_text)} симв. из {MAX_TOTAL_CHARS})!")
         return
-
 
     send_main_menu(user)
 
@@ -363,6 +376,27 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
         case ["menu", "text"]:
             _send_text_list(chat_id)
 
+        case ["text", "shorten", tid]:
+            src_book = BookText.objects.filter(id=int(tid)).first()
+            if not src_book:
+                return
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "✨ Сокращаю текст до 30 секунд с сохранением смысла и призыва..."})
+            try:
+                short_text = compress_text_via_llm(src_book.text_en, max_chars=MAX_TOTAL_CHARS - 15)
+                src_book.text_en = short_text
+                src_book.book_title = src_book.book_title.replace("Длинный отрывок", "Отрывок")
+                src_book.save(update_fields=["text_en", "book_title"])
+
+                user.selected_text = src_book
+                user.state = "IDLE"
+                user.save(update_fields=["selected_text", "state", "updated_at"])
+                send_main_menu(
+                    user,
+                    f"✅ <b>Готово ({len(short_text)} симв.)! Проверьте итоговый текст:</b>\n\n<i>«{short_text}»</i>"
+                )
+            except Exception as e:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка сокращения через ИИ:\n{e}"})
+
         case ["text", "pick", tid]:
             if book := BookText.objects.filter(id=int(tid)).first():
                 user.selected_text = book
@@ -403,6 +437,22 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
                 return
             p, t = user.selected_photo, user.selected_text
+            if len(t.text_en.strip()) > MAX_TOTAL_CHARS:
+                kb = {"inline_keyboard": [
+                    [{"text": "✨ Сократить через ИИ до 30 сек", "callback_data": f"text:shorten:{t.id}"}],
+                    [{"text": "📝 Выбрать другой текст", "callback_data": "menu:text"}],
+                ]}
+                tg_post("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": (
+                        f"⚠️ <b>Выбранный текст слишком длинный</b> ({len(t.text_en.strip())} симв. при максимуме {MAX_TOTAL_CHARS}).\n"
+                        f"Сократите его перед запуском, чтобы концовка не обрезалась:"
+                    ),
+                    "parse_mode": "HTML",
+                    "reply_markup": kb,
+                })
+                return
+
             actual_text = " ".join(_split_text_chunks(t.text_en))
             warn_note = (
                 f"\n\n⚠️ <i>Исходный текст ({len(t.text_en)} симв.) сокращён до 30 сек с сохранением призыва.</i>"

@@ -97,37 +97,90 @@ def _build_srt(text: str, duration: float, srt_out: str):
         f.write("\n".join(lines))
 
 
+def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt_out: str):
+    if PROXYAPI_KEY and PROXYAPI_BASE_URL:
+        tmp_mp3 = srt_out + ".mp3"
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", media_path, "-vn", "-acodec", "libmp3lame", "-b:a", "64k", tmp_mp3],
+                capture_output=True,
+                check=True,
+            )
+            with open(tmp_mp3, "rb") as af:
+                resp = requests.post(
+                    f"{PROXYAPI_BASE_URL}audio/transcriptions",
+                    headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
+                    files={"file": ("audio.mp3", af, "audio/mpeg")},
+                    data={"model": "openai/whisper-1", "response_format": "srt", "language": "en"},
+                    timeout=60,
+                )
+            if resp.status_code == 200 and resp.text.strip():
+                with open(srt_out, "w", encoding="utf-8") as f:
+                    f.write(resp.text)
+                return
+        except Exception as err:
+            print(f"[WHISPER FALLBACK] {err}", flush=True)
+        finally:
+            if os.path.exists(tmp_mp3):
+                os.remove(tmp_mp3)
+
+    _build_srt(fallback_text, duration, srt_out)
+
+
+def compress_text_via_llm(long_text: str, max_chars: int = 340) -> str:
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+
+    resp = requests.post(
+        f"{PROXYAPI_BASE_URL}chat/completions",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {PROXYAPI_KEY}",
+        },
+        json={
+            "model": "openai/gpt-4o-mini",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"You are a video script editor. Shorten the user's English book excerpt to strictly "
+                        f"under {max_chars} characters so it fits a 30-second voiceover. "
+                        f"Keep the opening hook, the most vivid emotional lines, and preserve the exact "
+                        f"call-to-action sentence at the very end. Avoid choppy 1-word sentences. "
+                        f"Return ONLY the shortened English text without quotes or comments."
+                    ),
+                },
+                {"role": "user", "content": long_text},
+            ],
+            "temperature": 0.4,
+        },
+        timeout=30,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"LLM compress error {resp.status_code}: {resp.text[:200]}")
+
+    return resp.json()["choices"][0]["message"]["content"].strip()
+
+
 def _split_text_chunks(text: str, max_chunk_chars: int = MAX_CHUNK_CHARS, max_chunks: int = MAX_CHUNKS) -> list[str]:
     clean = " ".join(text.split())
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", clean) if s.strip()]
-    if len(sentences) <= 1:
-        return [clean[:max_chunk_chars]]
+    if len(clean) <= max_chunk_chars:
+        return [clean]
 
-    cta = sentences[-1]
-    body = sentences[:-1]
-    total_limit = max_chunk_chars * max_chunks
-
-    selected = []
-    cur_len = len(cta) + 1
-    for s in body:
-        if cur_len + len(s) + 1 <= total_limit:
-            selected.append(s)
-            cur_len += len(s) + 1
-        else:
+    cut = -1
+    for sep in (". ", "! ", "? ", "; ", ", "):
+        idx = clean.rfind(sep, 0, max_chunk_chars)
+        if idx >= 60:
+            cut = idx + 1
             break
-    selected.append(cta)
+    if cut == -1:
+        cut = clean.rfind(" ", 0, max_chunk_chars)
+        if cut == -1:
+            cut = max_chunk_chars
 
-    chunks = []
-    current = ""
-    for s in selected:
-        if len(chunks) + 1 < max_chunks and current and len(current) + len(s) + 1 > max_chunk_chars:
-            chunks.append(current.strip())
-            current = s
-        else:
-            current = f"{current} {s}".strip()
-    if current:
-        chunks.append(current.strip())
-    return chunks[:max_chunks]
+    first = clean[:cut].strip()
+    second = clean[cut:].strip()
+    return [first, second] if second else [first]
 
 
 def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
@@ -161,6 +214,8 @@ def _generate_seedance_video(
     audio_url: str,
     duration_sec: float,
     raw_video_out: str,
+    seg_index: int = 1,
+    total_chunks: int = 1,
 ):
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
         raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
@@ -172,14 +227,37 @@ def _generate_seedance_video(
 
     if not seg.polling_url:
         target_duration = min(15, max(5, round(duration_sec)))
+
+        if total_chunks > 1 and seg_index == 1:
+            # Сцена 1: в конце задумчиво отводит взгляд в сторону (монтажная пауза)
+            scene_prompt = (
+                "Medium portrait of the stylized young woman from the reference image speaking emotionally "
+                "and thoughtfully in sync with the audio track, serious expressive facial expressions, "
+                "soft warm studio lighting, shallow depth of field, warm bokeh background. "
+                "At the very end after finishing speaking, she gently closes her mouth and looks thoughtfully "
+                "away to the side as if lost in deep emotion, no smiling, no background music"
+            )
+        elif total_chunks > 1 and seg_index > 1:
+            # Сцена 2: смена ракурса/крупности (как будто камера переключилась на другой угол)
+            scene_prompt = (
+                "Closer cinematic angle slightly from the side of the same stylized young woman from the reference image, "
+                "continuing her emotional storytelling in sync with the audio track, deep engaged gaze, "
+                "soft warm studio lighting, blurred bokeh lights, natural subtle breathing. "
+                "At the very end after finishing speaking, she closes her mouth and holds a calm confident gaze "
+                "at the camera, no background music"
+            )
+        else:
+            # Одиночный ролик (до 15 сек)
+            scene_prompt = (
+                "The stylized young woman from the reference image speaks emotionally and naturally "
+                "in sync with the audio track, expressive serious gaze, soft warm studio lighting, "
+                "shallow depth of field, warm bokeh background. At the very end after finishing speaking, "
+                "she closes her mouth gently and looks thoughtfully at the camera, no background music"
+            )
+
         payload = {
             "model": VIDEO_MODEL,
-            "prompt": (
-                "The stylized young woman from the reference image speaks emotionally and naturally "
-                "in sync with the audio track, soft warm studio lighting, shallow depth of field, "
-                "subtle warm bokeh lights in background, natural eye contact and breathing, "
-                "closes her mouth gently at the end, no background music, no singing"
-            ),
+            "prompt": scene_prompt,
             "resolution": "720p",
             "aspect_ratio": "9:16",
             "duration": target_duration,
@@ -188,6 +266,7 @@ def _generate_seedance_video(
                 {"type": "audio_url", "audio_url": {"url": audio_url}},
             ],
         }
+
 
         resp = requests.post(f"{PROXYAPI_BASE_URL}videos", headers=headers, json=payload, timeout=120)
         if resp.status_code not in (200, 201):
@@ -354,6 +433,8 @@ def render_pipeline_video(
                         audio_url=public_seg_audio_url,
                         duration_sec=seg_dur,
                         raw_video_out=seg_raw_path,
+                        seg_index=idx,
+                        total_chunks=total_chunks,
                     )
                     break
                 except RuntimeError as err:
@@ -404,9 +485,8 @@ def render_pipeline_video(
             if res_cat.returncode != 0:
                 raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
 
-
         total_duration = _get_media_duration(merged_video_path)
-        _build_srt(full_text_en, total_duration, srt_path)
+        _build_srt_whisper(merged_video_path, full_text_en, total_duration, srt_path)
         srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
 
         res_final = subprocess.run([
