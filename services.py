@@ -212,7 +212,7 @@ def stylize_photo_to_3d(image_path: str) -> bytes:
 
     with open(image_path, "rb") as img_file:
         resp = requests.post(
-            f"{PROXYAPI_BASE_URL}/images/edits",
+            f"{PROXYAPI_BASE_URL}images/edits",
             headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
             files={"image": ("portrait.jpg", img_file, "image/jpeg")},
             data={
