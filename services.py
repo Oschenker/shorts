@@ -216,7 +216,7 @@ def stylize_photo_to_3d(image_path: str) -> bytes:
             headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
             files={"image": ("portrait.jpg", img_file, "image/jpeg")},
             data={
-                "model": "openai/gpt-image-1",
+                "model": "openai/gpt-image-2.6-flare",
                 "prompt": (
                     "Stylized 3D animated character portrait inspired by this person, "
                     "semi-realistic Pixar and stylized digital illustration style, "
@@ -233,8 +233,13 @@ def stylize_photo_to_3d(image_path: str) -> bytes:
         raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
     data = resp.json()
-    img_b64 = data["data"][0]["b64_json"]
-    return base64.b64decode(img_b64)
+    item = data["data"][0]
+    if item.get("b64_json"):
+        return base64.b64decode(item["b64_json"])
+    if item.get("url"):
+        return requests.get(item["url"], timeout=60).content
+    raise RuntimeError(f"Unexpected image response format: {data}")
+
 
 
 def _get_media_duration(file_path: str) -> float:
