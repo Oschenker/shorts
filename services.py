@@ -19,7 +19,7 @@ TTS_MODEL = "elevenlabs/eleven-v4"
 # VIDEO_MODEL = "bytedance/seedance-2.5-flash"
 VIDEO_MODEL = "bytedance/seedance-2.0-mini"
 
-MAX_CHUNK_CHARS = 210
+MAX_CHUNK_CHARS = 180
 MAX_CHUNKS = 2
 MAX_TOTAL_CHARS = MAX_CHUNK_CHARS * MAX_CHUNKS  # 420 символов (~28–30 сек)
 
