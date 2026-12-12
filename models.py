@@ -95,15 +95,25 @@ class TgUser(models.Model):
         return f"{self.first_name or 'User'} ({tag})"
 
 class GeneratedVideo(models.Model):
+    STATUS_CHOICES:typing.ClassVar = [
+        ("PROCESSING", "В работе"),
+        ("DONE", "Готово"),
+        ("ERROR", "Ошибка"),
+    ]
+
     user = models.ForeignKey(TgUser, verbose_name="Пользователь", on_delete=models.CASCADE, related_name="videos")
     photo = models.ForeignKey(HeroPhoto, verbose_name="Фото", null=True, blank=True, on_delete=models.SET_NULL)
     book = models.ForeignKey(BookText, verbose_name="Текст", null=True, blank=True, on_delete=models.SET_NULL)
     tg_file_id = models.CharField("Telegram File ID итогового ролика", max_length=255, blank=True)
+    status = models.CharField("Статус", max_length=16, choices=STATUS_CHOICES, default="PROCESSING")
+    error_message = models.TextField("Текст ошибки", blank=True)
     created_at = models.DateTimeField("Дата создания", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлено", auto_now=True)
 
     def __str__(self):
         title = self.book.book_title if self.book else "Ролик"
-        return f"{title} ({self.created_at:%d.%m %H:%M})"
+        return f"{title} [{self.status}] ({self.created_at:%d.%m %H:%M})"
+
 
 
 class VideoSegment(models.Model):

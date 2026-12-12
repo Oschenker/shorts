@@ -130,6 +130,7 @@ def _propose_random_text(user: TgUser):
 
 def _run_render(user_id: int, photo_id: int, book_id: int):
     final_video_path = None
+    gen_video = None
     try:
         user = TgUser.objects.get(id=user_id)
         if not user.can_generate_video():
@@ -142,14 +143,30 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
         photo = HeroPhoto.objects.get(id=photo_id)
         book = BookText.objects.get(id=book_id)
 
-        # Ищем незавершённый черновик, чтобы продолжить сборку при повторном запуске
-        gen_video = (
-            GeneratedVideo.objects.filter(user=user, photo=photo, book=book, tg_file_id="")
-            .order_by("-id")
-            .first()
-        )
-        if not gen_video:
-            gen_video = GeneratedVideo.objects.create(user=user, photo=photo, book=book)
+        with transaction.atomic():
+            active_cut = timezone.now() - timedelta(minutes=6)
+            if GeneratedVideo.objects.select_for_update().filter(
+                user=user, status="PROCESSING", updated_at__gte=active_cut
+            ).exists():
+                tg_post("sendMessage", {
+                    "chat_id": user.chat_id,
+                    "text": "⏳ Сборка уже запущена, дождитесь завершения текущего процесса!",
+                })
+                return
+
+            gen_video = (
+                GeneratedVideo.objects.filter(user=user, photo=photo, book=book, tg_file_id="")
+                .order_by("-id")
+                .first()
+            )
+            if gen_video:
+                gen_video.status = "PROCESSING"
+                gen_video.error_message = ""
+                gen_video.save(update_fields=["status", "error_message", "updated_at"])
+            else:
+                gen_video = GeneratedVideo.objects.create(
+                    user=user, photo=photo, book=book, status="PROCESSING"
+                )
 
         def upload_audio_cb(local_path: str, idx: int, total: int) -> str:
             cap = f"🎙 <b>Озвучка части {idx}/{total}</b>"
@@ -208,10 +225,23 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
 
         tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
         gen_video.tg_file_id = tg_file_id
-        gen_video.save(update_fields=["tg_file_id"])
-    except Exception as e:
+        gen_video.status = "DONE"
+        gen_video.error_message = ""
+        gen_video.save(update_fields=["tg_file_id", "status", "error_message", "updated_at"])
+
+    except BaseException as e:
         import traceback
-        print(traceback.format_exc(), flush=True)
+        tb_str = traceback.format_exc()
+        print(tb_str, flush=True)
+
+        if gen_video is not None:
+            gen_video.status = "ERROR"
+            gen_video.error_message = f"{e}\n\n{tb_str}"[:3000]
+            gen_video.save(update_fields=["status", "error_message", "updated_at"])
+
+        if isinstance(e, (SystemExit, KeyboardInterrupt)):
+            raise
+
         if u := TgUser.objects.filter(id=user_id).first():
             err_text = str(e)
             if "may contain real person" in err_text:
@@ -493,28 +523,34 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 _run_render(user.id, user.selected_photo.id, user.selected_text.id)
 
         case ["video", "list"]:
-            videos = GeneratedVideo.objects.filter(user=user).exclude(tg_file_id="").order_by("-id")[:10]
+            videos = GeneratedVideo.objects.filter(user=user).order_by("-id")[:10]
             if not videos:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "У вас пока нет сгенерированных видео."})
                 return
+            icon_map = {"DONE": "✅", "PROCESSING": "⏳", "ERROR": "❌"}
             btns = [
                 [{
-                    "text": f"🎬 {v.book.book_title[:22] if v.book else 'Видео'} ({v.created_at:%d.%m %H:%M})",
+                    "text": f"{icon_map.get(v.status, '🎬')} {v.book.book_title[:20] if v.book else 'Видео'} ({v.created_at:%d.%m %H:%M})",
                     "callback_data": f"video:show:{v.id}"
                 }]
                 for v in videos
             ]
             btns.append([{"text": "⬅️ Назад", "callback_data": "menu:main"}])
-            tg_post("sendMessage", {"chat_id": chat_id, "text": "🎞 Ваши последние видео:", "reply_markup": {"inline_keyboard": btns}})
+            tg_post("sendMessage", {"chat_id": chat_id, "text": "🎞 Ваши задачи и видео:", "reply_markup": {"inline_keyboard": btns}})
 
         case ["video", "show", vid]:
             if v := GeneratedVideo.objects.filter(id=int(vid), user=user).first():
-                caption = (
-                    f"🎬 <b>Архивный ролик</b> ({v.created_at:%d.%m.%Y %H:%M})\n"
-                    f"📖 {v.book.author} — <i>{v.book.book_title}</i>\n"
-                    f"🔗 {v.book.amazon_url}"
-                ) if v.book else "🎬 <b>Архивный ролик</b>"
-
                 if v.tg_file_id:
+                    caption = (
+                        f"🎬 <b>Архивный ролик</b> ({v.created_at:%d.%m.%Y %H:%M})\n"
+                        f"📖 {v.book.author} — <i>{v.book.book_title}</i>\n"
+                        f"🔗 {v.book.amazon_url}"
+                    ) if v.book else "🎬 <b>Архивный ролик</b>"
                     tg_post("sendVideo", {"chat_id": chat_id, "video": v.tg_file_id, "caption": caption, "parse_mode": "HTML"})
-
+                else:
+                    err_preview = (v.error_message[:700] + "...") if len(v.error_message) > 700 else (v.error_message or "Подробности не записаны")
+                    tg_post("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"📌 <b>Статус:</b> {v.get_status_display()}\n\n<pre>{err_preview}</pre>",
+                        "parse_mode": "HTML",
+                    })

@@ -232,22 +232,18 @@ def _generate_seedance_video(
         target_duration = min(15, max(5, round(duration_sec)))
 
         if total_chunks > 1 and seg_index == 1:
-            # Сцена 1: в конце задумчиво отводит взгляд в сторону (монтажная пауза)
             scene_prompt = (
                 "Medium portrait of the stylized young woman from the reference image speaking emotionally "
-                "and thoughtfully in sync with the audio track, serious expressive facial expressions, "
-                "soft warm studio lighting, shallow depth of field, warm bokeh background. "
-                "At the very end after finishing speaking, she gently closes her mouth and looks thoughtfully "
-                "away to the side as if lost in deep emotion, no smiling, no background music"
+                "and thoughtfully in sync with the audio track throughout the entire video, "
+                "serious expressive facial expressions, soft warm studio lighting, shallow depth of field, "
+                "warm bokeh background, no smiling, no background music"
             )
         elif total_chunks > 1 and seg_index > 1:
-            # Сцена 2: смена ракурса/крупности (как будто камера переключилась на другой угол)
             scene_prompt = (
                 "Closer cinematic angle slightly from the side of the same stylized young woman from the reference image, "
-                "continuing her emotional storytelling in sync with the audio track, deep engaged gaze, "
-                "soft warm studio lighting, blurred bokeh lights, natural subtle breathing. "
-                "At the very end after finishing speaking, she closes her mouth and holds a calm confident gaze "
-                "at the camera, no background music"
+                "continuing her emotional storytelling in sync with the audio track throughout the entire video, "
+                "deep engaged gaze, soft warm studio lighting, blurred bokeh lights, natural subtle breathing, "
+                "no background music"
             )
         else:
             # Одиночный ролик (до 15 сек)
@@ -451,10 +447,11 @@ def render_pipeline_video(
                 "ffmpeg", "-y", "-threads", "1",
                 "-i", seg_raw_path,
                 "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                 "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+                "-t", f"{seg_dur:.2f}",
                 seg_sync_path,
-            ], capture_output=True, text=True, check=False)
+            ], capture_output=True, text=True, check=False, timeout=120)
 
             if res_seg.returncode != 0:
                 raise RuntimeError(f"FFmpeg segment {idx} error: {res_seg.stderr[-300:]}")
@@ -481,10 +478,11 @@ def render_pipeline_video(
                 "-i", segment_videos[0], "-i", segment_videos[1],
                 "-filter_complex", "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[outv][outa]",
                 "-map", "[outv]", "-map", "[outa]",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                 "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                 merged_video_path,
-            ], capture_output=True, text=True, check=False)
+            ], capture_output=True, text=True, check=False, timeout=120)
+
             if res_cat.returncode != 0:
                 raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
 
@@ -499,9 +497,10 @@ def render_pipeline_video(
                 f"subtitles={srt_escaped}:force_style='FontSize=15,PrimaryColour=&H00FFFFFF,"
                 f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'"
             ),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
             "-c:a", "copy", final_video_path,
-        ], capture_output=True, text=True, check=False)
+        ], capture_output=True, text=True, check=False, timeout=120)
+
         if res_final.returncode != 0:
             raise RuntimeError(f"FFmpeg subtitles error: {res_final.stderr[-300:]}")
 
