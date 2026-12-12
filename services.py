@@ -6,12 +6,14 @@ import re
 import subprocess
 import tempfile
 import time
+from io import BytesIO
 
 import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
+from PIL import Image
 
-from shorts.models import VideoSegment
+from shorts.models import BookAudioSegment, VideoSegment
 
 PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
@@ -170,7 +172,7 @@ def _generate_seedance_video(
     }
 
     if not seg.polling_url:
-        target_duration = min(15, max(5, round(duration_sec)))
+        target_duration = min(15, max(5, math.ceil(duration_sec)))
         payload = {
             "model": VIDEO_MODEL,
             "prompt": (
@@ -230,6 +232,13 @@ def _generate_seedance_video(
     with open(raw_video_out, "wb") as f:
         f.write(content_resp.content)
 
+def _compress_to_jpeg(raw_bytes: bytes, max_size: tuple[int, int] = (720, 1280)) -> bytes:
+    img = Image.open(BytesIO(raw_bytes)).convert("RGB")
+    img.thumbnail(max_size, Image.Resampling.LANCZOS)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=88, optimize=True)
+    return buf.getvalue()
+
 
 def stylize_photo_to_3d(image_path: str) -> bytes:
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
@@ -260,11 +269,10 @@ def stylize_photo_to_3d(image_path: str) -> bytes:
     data = resp.json()
     item = data["data"][0]
     if item.get("b64_json"):
-        return base64.b64decode(item["b64_json"])
+        return _compress_to_jpeg(base64.b64decode(item["b64_json"]))
     if item.get("url"):
-        return requests.get(item["url"], timeout=60).content
+        return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
     raise RuntimeError(f"Unexpected image response format: {data}")
-
 
 
 def _get_media_duration(file_path: str) -> float:
@@ -295,40 +303,46 @@ def render_pipeline_video(
         segment_videos = []
 
         for idx, chunk_text in enumerate(chunks, start=1):
+            audio_seg, _ = BookAudioSegment.objects.get_or_create(
+                book=gen_video.book,
+                index=idx,
+                defaults={"text_chunk": chunk_text},
+            )
+
+            # Шаг 1: Озвучка сегмента (берём из кэша BookAudioSegment или генерируем один раз)
+            if not audio_seg.audio_file or not os.path.exists(audio_seg.audio_file.path):
+                with tempfile.NamedTemporaryFile(suffix=f"_s{idx}.mp3", delete=False) as f_aud:
+                    tmp_aud_path = f_aud.name
+                temp_files.append(tmp_aud_path)
+
+                _tts_sync(audio_seg.text_chunk, tmp_aud_path, voice_id=voice_id)
+                with open(tmp_aud_path, "rb") as f:
+                    audio_seg.audio_file.save(f"book_{gen_video.book.pk}_s{idx}.mp3", ContentFile(f.read()), save=True)
+
+            if upload_audio_cb and not audio_seg.audio_tg_file_id:
+                audio_seg.audio_tg_file_id = upload_audio_cb(audio_seg.audio_file.path, idx, total_chunks)
+                audio_seg.save(update_fields=["audio_tg_file_id"])
+
             seg, _ = VideoSegment.objects.get_or_create(
                 video=gen_video,
                 index=idx,
-                defaults={"text_chunk": chunk_text},
+                defaults={"audio_segment": audio_seg},
             )
 
             with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
                 seg_sync_path = f_sync.name
             temp_files.append(seg_sync_path)
 
-            # Если видеосегмент уже в облаке Telegram — просто скачиваем его оттуда
+            # Если видеосегмент уже в облаке Telegram — скачиваем его оттуда
             if seg.segment_tg_file_id:
                 download_segment_cb(seg.segment_tg_file_id, seg_sync_path)
                 segment_videos.append(seg_sync_path)
                 continue
 
-            # Шаг 1: Озвучка сегмента (если ещё не сохранена на диске)
-            if not seg.audio_file or not os.path.exists(seg.audio_file.path):
-                with tempfile.NamedTemporaryFile(suffix=f"_s{idx}.mp3", delete=False) as f_aud:
-                    tmp_aud_path = f_aud.name
-                temp_files.append(tmp_aud_path)
+            seg_dur = _get_media_duration(audio_seg.audio_file.path)
+            public_seg_audio_url = f"{base_url}{audio_seg.audio_file.url}"
 
-                _tts_sync(seg.text_chunk, tmp_aud_path, voice_id=voice_id)
-                with open(tmp_aud_path, "rb") as f:
-                    seg.audio_file.save(f"seg_{gen_video.pk}_{idx}.mp3", ContentFile(f.read()), save=True)
-
-                if upload_audio_cb and not seg.audio_tg_file_id:
-                    seg.audio_tg_file_id = upload_audio_cb(seg.audio_file.path, idx, total_chunks)
-                    seg.save(update_fields=["audio_tg_file_id"])
-
-            seg_dur = _get_media_duration(seg.audio_file.path)
-            public_seg_audio_url = f"{base_url}{seg.audio_file.url}"
-
-            # Шаг 2: Генерация видеосегмента (или подхват уже запущенного polling_url)
+            # Шаг 2: Генерация видеосегмента
             with tempfile.NamedTemporaryFile(suffix=f"_raw{idx}.mp4", delete=False) as f_raw:
                 seg_raw_path = f_raw.name
             temp_files.append(seg_raw_path)
@@ -349,10 +363,10 @@ def render_pipeline_video(
                         continue
                     raise
 
-            # Шаг 3: Сведение видеосегмента с его аудиодорожкой и загрузка в облако Telegram
+            # Шаг 3: Сведение видеосегмента с аудиодорожкой и загрузка в Telegram
             res_seg = subprocess.run([
                 "ffmpeg", "-y", "-threads", "1",
-                "-i", seg_raw_path, "-i", seg.audio_file.path,
+                "-i", seg_raw_path, "-i", audio_seg.audio_file.path,
                 "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
                 "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",

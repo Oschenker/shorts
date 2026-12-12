@@ -88,16 +88,22 @@ def send_main_menu(user: TgUser, prefix: str = ""):
 
 
 def _send_text_list(chat_id: int):
-    texts = BookText.objects.order_by("-id")[:8]
+    texts = BookText.objects.prefetch_related("audio_segments").order_by("-id")[:8]
     btns = []
     for t in texts:
         preview_line = t.text_en.strip().replace("\n", " ")[:34] + "..."
         btns.append([{"text": f"📖 {preview_line}", "callback_data": f"text:pick:{t.id}"}])
 
+        # Под текстом выводим кнопки его аудиофайлов с крестиком для удаления
+        for seg in t.audio_segments.all():
+            fname = os.path.basename(seg.audio_file.name) if seg.audio_file else f"audio_{seg.index}.mp3"
+            btns.append([{"text": f"❌ {fname}", "callback_data": f"audio:del:{seg.id}"}])
+
     btns.append([{"text": "➕ Добавить новый", "callback_data": "text:random"}])
     btns.append([{"text": "⬅️ Назад", "callback_data": "menu:main"}])
-    msg = "📝 Выберите текст из списка или добавьте новый:" if texts else "В базе пока нет текстов:"
+    msg = "📝 Выберите текст из списка (нажмите ❌ на аудио, чтобы удалить озвучку):" if texts else "В базе пока нет текстов:"
     tg_post("sendMessage", {"chat_id": chat_id, "text": msg, "reply_markup": {"inline_keyboard": btns}})
+
 
 
 def _propose_random_text(user: TgUser):
@@ -340,7 +346,7 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             try:
                 png_bytes = stylize_photo_to_3d(src_photo.image.path)
                 styled_hero = HeroPhoto(title=f"{src_photo.title} (Art)")
-                styled_hero.image.save(f"hero_art_{src_photo.id}.png", ContentFile(png_bytes), save=True)
+                styled_hero.image.save(f"hero_art_{src_photo.id}.jpg", ContentFile(png_bytes), save=True)
 
                 user.selected_photo = styled_hero
                 user.save(update_fields=["selected_photo", "updated_at"])
@@ -363,6 +369,14 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 user.state = "IDLE"
                 user.save(update_fields=["selected_text", "state", "updated_at"])
                 send_main_menu(user, f"✅ Выбран текст: <b>{book.author} — {book.book_title}</b>")
+
+        case ["audio", "del", aid]:
+            if seg := BookAudioSegment.objects.filter(id=int(aid)).first():
+                fname = os.path.basename(seg.audio_file.name) if seg.audio_file else f"audio_{seg.index}.mp3"
+                seg.delete()  # метод delete() модели сам удалит MP3 с диска
+                tg_post("sendMessage", {"chat_id": chat_id, "text": f"🗑 Озвучка удалена: <b>{fname}</b>", "parse_mode": "HTML"})
+            _send_text_list(chat_id)
+
 
         case ["text", "random"]:
             _propose_random_text(user)

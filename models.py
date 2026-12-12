@@ -19,12 +19,42 @@ class BookText(models.Model):
     publisher = models.CharField("Издатель", max_length=150, blank=True)
     amazon_url = models.URLField("Ссылка Amazon", blank=True)
     text_en = models.TextField("Отрывок на английском")
-    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            old_text = BookText.objects.filter(pk=self.pk).values_list("text_en", flat=True).first()
+            if old_text is not None and old_text.strip() != self.text_en.strip():
+                for seg in self.audio_segments.all():
+                    if seg.audio_file:
+                        seg.audio_file.delete(save=False)
+                self.audio_segments.all().delete()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.author} — {self.book_title}"
 
+class BookAudioSegment(models.Model):
+    book = models.ForeignKey(BookText, verbose_name="Текст", on_delete=models.CASCADE, related_name="audio_segments")
+    index = models.PositiveSmallIntegerField("Порядковый номер")
+    text_chunk = models.TextField("Озвученный фрагмент")
+    audio_file = models.FileField("Файл озвучки (MP3)", upload_to="reels/book_audio/", blank=True)
+    audio_tg_file_id = models.CharField("Telegram File ID озвучки", max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("book", "index")
+        ordering:typing.ClassVar = ["index"]
+        verbose_name = "Аудиосегмент текста"
+        verbose_name_plural = "Аудиосегменты текста"
+
+    def delete(self, *args, **kwargs):
+        if self.audio_file:
+            self.audio_file.delete(save=False)
+        super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"Текст #{self.book_id} — аудио {self.index}"
 
 class TgUser(models.Model):
 
@@ -78,18 +108,18 @@ class GeneratedVideo(models.Model):
 
 class VideoSegment(models.Model):
     video = models.ForeignKey(GeneratedVideo, verbose_name="Ролик", on_delete=models.CASCADE, related_name="segments")
+    audio_segment = models.ForeignKey(
+        BookAudioSegment, verbose_name="Аудиосегмент", on_delete=models.CASCADE, related_name="video_segments"
+    )
     index = models.PositiveSmallIntegerField("Порядковый номер")
-    text_chunk = models.TextField("Текст сегмента")
-    audio_file = models.FileField("Транзитная озвучка (MP3)", upload_to="reels/segments/", blank=True)
     external_job_id = models.CharField("ID задачи ProxyAPI", max_length=120, blank=True)
     polling_url = models.URLField("URL статуса ProxyAPI", max_length=500, blank=True)
-    audio_tg_file_id = models.CharField("Telegram File ID озвучки", max_length=255, blank=True)
     segment_tg_file_id = models.CharField("Telegram File ID сегмента", max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         unique_together = ("video", "index")
-        ordering = ["index"]
+        ordering:typing.ClassVar = ["index"]
 
     def __str__(self):
-        return f"Ролик #{self.video_id} — сегмент {self.index}"
+        return f"Ролик #{self.video_id} — видеосегмент {self.index}"
