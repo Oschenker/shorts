@@ -5,7 +5,7 @@ import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
 
-from shorts.models import BookText, GeneratedVideo, HeroPhoto, TgUser
+from shorts.models import BookAudioSegment, BookText, GeneratedVideo, HeroPhoto, TgUser
 from shorts.services import (
     MAX_TOTAL_CHARS,
     _split_text_chunks,

@@ -1,5 +1,4 @@
 import base64
-import math
 import os
 import random
 import re
@@ -172,7 +171,7 @@ def _generate_seedance_video(
     }
 
     if not seg.polling_url:
-        target_duration = min(15, max(5, math.ceil(duration_sec)))
+        target_duration = min(15, max(5, round(duration_sec)))
         payload = {
             "model": VIDEO_MODEL,
             "prompt": (
@@ -366,13 +365,13 @@ def render_pipeline_video(
             # Шаг 3: Сведение видеосегмента с аудиодорожкой и загрузка в Telegram
             res_seg = subprocess.run([
                 "ffmpeg", "-y", "-threads", "1",
-                "-i", seg_raw_path, "-i", audio_seg.audio_file.path,
+                "-i", seg_raw_path,
                 "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
-                "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
                 "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                "-shortest", seg_sync_path,
+                seg_sync_path,
             ], capture_output=True, text=True, check=False)
+
             if res_seg.returncode != 0:
                 raise RuntimeError(f"FFmpeg segment {idx} error: {res_seg.stderr[-300:]}")
 
