@@ -116,7 +116,7 @@ def _propose_random_text(user: TgUser):
 
 
 def _run_render(user_id: int, photo_id: int, book_id: int):
-    gen_video = None
+    final_video_path = None
     try:
         user = TgUser.objects.get(id=user_id)
         if not user.can_generate_video():
@@ -126,16 +126,49 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
             })
             return
 
-        user = TgUser.objects.get(id=user_id)
         photo = HeroPhoto.objects.get(id=photo_id)
         book = BookText.objects.get(id=book_id)
 
-        gen_video = GeneratedVideo.objects.create(user=user, photo=photo, book=book)
-        video_path = render_pipeline_video(gen_video, site_base_url=SITE_DOMAIN)
+        # Ищем незавершённый черновик, чтобы продолжить сборку при повторном запуске
+        gen_video = (
+            GeneratedVideo.objects.filter(user=user, photo=photo, book=book, tg_file_id="")
+            .order_by("-id")
+            .first()
+        )
+        if not gen_video:
+            gen_video = GeneratedVideo.objects.create(user=user, photo=photo, book=book)
+
+        def upload_segment_cb(local_path: str, idx: int, total: int) -> str:
+            cap = (
+                f"🎞 <b>Часть {idx}/{total} готова</b>, собираю финал..."
+                if total > 1 else "🎞 <b>Сцена готова</b>, накладываю субтитры..."
+            )
+            with open(local_path, "rb") as vf:
+                r = SESSION.post(
+                    f"{API_BASE}/sendVideo",
+                    data={"chat_id": user.chat_id, "caption": cap, "parse_mode": "HTML"},
+                    files={"video": vf},
+                    timeout=90,
+                )
+            if not r.ok:
+                raise RuntimeError(f"Telegram segment upload error {r.status_code}: {r.text}")
+            return r.json()["result"]["video"]["file_id"]
+
+        def download_segment_cb(file_id: str, dest_path: str):
+            f_info = SESSION.get(f"{API_BASE}/getFile", params={"file_id": file_id}, timeout=20).json()
+            file_bytes = SESSION.get(f"{FILE_BASE}/{f_info['result']['file_path']}", timeout=60).content
+            with open(dest_path, "wb") as out:
+                out.write(file_bytes)
+
+        final_video_path = render_pipeline_video(
+            gen_video=gen_video,
+            upload_segment_cb=upload_segment_cb,
+            download_segment_cb=download_segment_cb,
+            site_base_url=SITE_DOMAIN,
+        )
 
         caption = f"✅ <b>Ролик готов!</b>\n📖 {book.author} — <i>{book.book_title}</i>\n🔗 {book.amazon_url}"
-
-        with open(video_path, "rb") as vf:
+        with open(final_video_path, "rb") as vf:
             raw_resp = SESSION.post(
                 f"{API_BASE}/sendVideo",
                 data={"chat_id": user.chat_id, "caption": caption, "parse_mode": "HTML"},
@@ -149,12 +182,9 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
         tg_file_id = raw_resp.json().get("result", {}).get("video", {}).get("file_id", "")
         gen_video.tg_file_id = tg_file_id
         gen_video.save(update_fields=["tg_file_id"])
-
     except Exception as e:
         import traceback
         print(traceback.format_exc(), flush=True)
-        if gen_video is not None and not gen_video.video_file:
-            gen_video.delete()
         if u := TgUser.objects.filter(id=user_id).first():
             err_text = str(e)
             if "may contain real person" in err_text:
@@ -163,9 +193,20 @@ def _run_render(user_id: int, photo_id: int, book_id: int):
                     "Вы загрузили фото реального человека. "
                     "Создание видео возможно только на основе рисунка или генерированного персонажа."
                 )
+            elif "copyright restrictions" in err_text:
+                user_msg = (
+                    "⚠️ <b>Сработал фильтр авторских прав аудио</b>\n\n"
+                    "Нажмите «Создать» ещё раз — готовые части уже сохранены, конвейер продолжит с места остановки."
+                )
             else:
-                user_msg = f"❌ Ошибка рендера:\n{err_text}"
+                user_msg = (
+                    f"❌ Ошибка рендера:\n{err_text}\n\n"
+                    f"💡 <i>Все уже готовые части сохранены — просто нажмите «Создать» ещё раз для продолжения.</i>"
+                )
             tg_post("sendMessage", {"chat_id": u.chat_id, "text": user_msg, "parse_mode": "HTML"})
+    finally:
+        if final_video_path and os.path.exists(final_video_path):
+            os.remove(final_video_path)
 
 
 def handle_inline_query(iq_id: str, from_user: dict, query: str):
@@ -300,7 +341,6 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
             tg_post("sendMessage", {"chat_id": chat_id, "text": "✍️ Отправьте свой текст на английском языке:"})
 
         case ["menu", "confirm"]:
-
             if not user.can_generate_video():
                 tg_post("sendMessage", {
                     "chat_id": chat_id,
@@ -311,6 +351,7 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                     "parse_mode": "HTML",
                 })
                 return
+
 
             if not user.selected_photo or not user.selected_text:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "⚠️ Сначала выберите и фото, и текст!"})
@@ -350,7 +391,7 @@ def handle_callback(cb_id: str, chat_id: int, from_user: dict, data: str):
                 _run_render(user.id, user.selected_photo.id, user.selected_text.id)
 
         case ["video", "list"]:
-            videos = GeneratedVideo.objects.filter(user=user).exclude(video_file="").order_by("-id")[:10]
+            videos = GeneratedVideo.objects.filter(user=user).exclude(tg_file_id="").order_by("-id")[:10]
             if not videos:
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "У вас пока нет сгенерированных видео."})
                 return

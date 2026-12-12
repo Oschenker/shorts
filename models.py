@@ -1,3 +1,5 @@
+import typing
+
 from django.db import models
 from django.utils import timezone
 
@@ -46,7 +48,7 @@ class TgUser(models.Model):
         return bool(self.subscribed_until and self.subscribed_until > timezone.now())
 
     def get_free_generations_left(self) -> int:
-        used = self.videos.exclude(video_file="").count()
+        used = self.videos.exclude(tg_file_id="").count()
         return max(0, self.FREE_GENERATIONS_LIMIT - used)
 
     def can_generate_video(self) -> bool:
@@ -66,11 +68,27 @@ class GeneratedVideo(models.Model):
     user = models.ForeignKey(TgUser, verbose_name="Пользователь", on_delete=models.CASCADE, related_name="videos")
     photo = models.ForeignKey(HeroPhoto, verbose_name="Фото", null=True, blank=True, on_delete=models.SET_NULL)
     book = models.ForeignKey(BookText, verbose_name="Текст", null=True, blank=True, on_delete=models.SET_NULL)
-    audio_file = models.FileField("Озвучка (MP3)", upload_to="reels/audio/", blank=True)
-    video_file = models.FileField("Видеофайл (MP4)", upload_to="reels/videos/")
-    tg_file_id = models.CharField("Telegram File ID", max_length=255, blank=True)
+    tg_file_id = models.CharField("Telegram File ID итогового ролика", max_length=255, blank=True)
     created_at = models.DateTimeField("Дата создания", auto_now_add=True)
 
     def __str__(self):
         title = self.book.book_title if self.book else "Ролик"
         return f"{title} ({self.created_at:%d.%m %H:%M})"
+
+
+class VideoSegment(models.Model):
+    video = models.ForeignKey(GeneratedVideo, verbose_name="Ролик", on_delete=models.CASCADE, related_name="segments")
+    index = models.PositiveSmallIntegerField("Порядковый номер")
+    text_chunk = models.TextField("Текст сегмента")
+    audio_file = models.FileField("Транзитная озвучка (MP3)", upload_to="reels/segments/", blank=True)
+    external_job_id = models.CharField("ID задачи ProxyAPI", max_length=120, blank=True)
+    polling_url = models.URLField("URL статуса ProxyAPI", max_length=500, blank=True)
+    segment_tg_file_id = models.CharField("Telegram File ID сегмента", max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("video", "index")
+        ordering = ["index"]
+
+    def __str__(self):
+        return f"Ролик #{self.video_id} — сегмент {self.index}"

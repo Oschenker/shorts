@@ -11,6 +11,8 @@ import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
 
+from shorts.models import VideoSegment
+
 PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 TTS_MODEL = "elevenlabs/eleven-v4"
@@ -138,51 +140,56 @@ def _tts_sync(text: str, audio_out: str, voice_id: str = "sarah"):
 
 
 def _generate_seedance_video(
+    seg: VideoSegment,
     image_url: str,
     audio_url: str,
     duration_sec: float,
     raw_video_out: str,
 ):
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
-        raise RuntimeError("ProxyAPI VIDEO error - не заданы LLM_API_KEY или LLM_BASE_URL")
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
 
-    # target_duration = min(30, max(5, int(math.ceil(duration_sec / 5.0) * 5)))
-    target_duration = min(15, max(5, round(duration_sec)))
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {PROXYAPI_KEY}",
     }
-    payload = {
-        "model": VIDEO_MODEL,
-        "generate_audio": False,
-        "prompt": (
-            "The young woman from the reference image speaks emotionally and naturally "
-            "in sync with the audio track, soft warm lighting, cinematic shallow depth of field, "
-            "cozy blurred background with subtle warm bokeh lights, natural eye contact and breathing, "
-            "closes her mouth gently and smiles softly at the very end when finishing speaking"
-        ),
-        "resolution": "720p",
-        "aspect_ratio": "9:16",
-        "duration": target_duration,
-        "input_references": [
-            {"type": "image_url", "image_url": {"url": image_url}},
-            {"type": "audio_url", "audio_url": {"url": audio_url}},
-        ],
-    }
 
-    resp = requests.post(f"{PROXYAPI_BASE_URL}videos", headers=headers, json=payload, timeout=30)
-    if resp.status_code not in (200, 201):
-        raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
+    if not seg.polling_url:
+        target_duration = min(15, max(5, round(duration_sec)))
+        payload = {
+            "model": VIDEO_MODEL,
+            "prompt": (
+                "The stylized young woman from the reference image speaks emotionally and naturally "
+                "in sync with the audio track, soft warm studio lighting, shallow depth of field, "
+                "subtle warm bokeh lights in background, natural eye contact and breathing, "
+                "closes her mouth gently at the end, no background music, no singing"
+            ),
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "duration": target_duration,
+            "input_references": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "audio_url", "audio_url": {"url": audio_url}},
+            ],
+        }
 
-    job = resp.json()
-    polling_url = job.get("polling_url")
-    if not polling_url:
-        raise RuntimeError(f"ProxyAPI Video missing polling_url: {job}")
+        resp = requests.post(f"{PROXYAPI_BASE_URL}/videos", headers=headers, json=payload, timeout=120)
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
+
+        job = resp.json()
+        polling_url = job.get("polling_url")
+        if not polling_url:
+            raise RuntimeError(f"ProxyAPI Video missing polling_url: {job}")
+
+        seg.external_job_id = job.get("id", "")
+        seg.polling_url = polling_url
+        seg.save(update_fields=["external_job_id", "polling_url"])
 
     deadline = time.time() + 300
     while time.time() < deadline:
         time.sleep(5)
-        st_resp = requests.get(polling_url, headers=headers, timeout=20)
+        st_resp = requests.get(seg.polling_url, headers=headers, timeout=60)
         if not st_resp.ok:
             continue
         data = st_resp.json()
@@ -190,9 +197,12 @@ def _generate_seedance_video(
         if status == "completed":
             break
         if status in ("failed", "error"):
+            seg.polling_url = ""
+            seg.external_job_id = ""
+            seg.save(update_fields=["polling_url", "external_job_id"])
             raise RuntimeError(f"ProxyAPI Video failed: {data}")
     else:
-        raise TimeoutError(f"ProxyAPI Video generation timed out: {polling_url}")
+        raise TimeoutError(f"ProxyAPI Video generation timed out: {seg.polling_url}")
 
     unsigned_urls = data.get("unsigned_urls") or []
     if not unsigned_urls:
@@ -252,43 +262,61 @@ def _get_media_duration(file_path: str) -> float:
 
 def render_pipeline_video(
     gen_video,
+    upload_segment_cb,
+    download_segment_cb,
     site_base_url: str | None = None,
     voice_id: str = "sarah",
 ) -> str:
-    """Генерирует озвучку и видео (1 сегмент до 15с или склейка 2 сегментов до 30с), сохраняя в БД."""
+    """Собирает 15–30с ролик по сегментам с сохранением всех промежуточных активов в БД и Telegram."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
-    book = gen_video.book
-    chunks = _split_text_chunks(book.text_en, max_chunk_chars=185, max_chunks=2)
+    chunks = _split_text_chunks(gen_video.book.text_en, max_chunk_chars=185, max_chunks=2)
+    total_chunks = len(chunks)
     full_text_en = " ".join(chunks)
 
     temp_files = []
     try:
         public_image_url = f"{base_url}{gen_video.photo.image.url}"
         segment_videos = []
-        segment_audios = []
 
         for idx, chunk_text in enumerate(chunks, start=1):
-            with tempfile.NamedTemporaryFile(suffix=f"_s{idx}.mp3", delete=False) as f_aud:
-                seg_aud_path = f_aud.name
-            with tempfile.NamedTemporaryFile(suffix=f"_raw{idx}.mp4", delete=False) as f_raw:
-                seg_raw_path = f_raw.name
+            seg, _ = VideoSegment.objects.get_or_create(
+                video=gen_video,
+                index=idx,
+                defaults={"text_chunk": chunk_text},
+            )
+
             with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
                 seg_sync_path = f_sync.name
-            temp_files.extend([seg_aud_path, seg_raw_path, seg_sync_path])
+            temp_files.append(seg_sync_path)
 
-            # 1. Озвучиваем сегмент
-            _tts_sync(chunk_text, seg_aud_path, voice_id=voice_id)
-            seg_dur = _get_media_duration(seg_aud_path)
+            # Если видеосегмент уже в облаке Telegram — просто скачиваем его оттуда
+            if seg.segment_tg_file_id:
+                download_segment_cb(seg.segment_tg_file_id, seg_sync_path)
+                segment_videos.append(seg_sync_path)
+                continue
 
-            # Временно сохраняем аудио сегмента в gen_video.audio_file, чтобы отдать публичный URL в Seedance
-            with open(seg_aud_path, "rb") as f:
-                gen_video.audio_file.save(f"seg_{gen_video.pk}_{idx}.mp3", ContentFile(f.read()), save=True)
-            public_seg_audio_url = f"{base_url}{gen_video.audio_file.url}"
+            # Шаг 1: Озвучка сегмента (если ещё не сохранена на диске)
+            if not seg.audio_file or not os.path.exists(seg.audio_file.path):
+                with tempfile.NamedTemporaryFile(suffix=f"_s{idx}.mp3", delete=False) as f_aud:
+                    tmp_aud_path = f_aud.name
+                temp_files.append(tmp_aud_path)
 
-            # 2. Генерируем видеосегмент (с 1 повтором при ложном copyright-фильтре)
+                _tts_sync(seg.text_chunk, tmp_aud_path, voice_id=voice_id)
+                with open(tmp_aud_path, "rb") as f:
+                    seg.audio_file.save(f"seg_{gen_video.pk}_{idx}.mp3", ContentFile(f.read()), save=True)
+
+            seg_dur = _get_media_duration(seg.audio_file.path)
+            public_seg_audio_url = f"{base_url}{seg.audio_file.url}"
+
+            # Шаг 2: Генерация видеосегмента (или подхват уже запущенного polling_url)
+            with tempfile.NamedTemporaryFile(suffix=f"_raw{idx}.mp4", delete=False) as f_raw:
+                seg_raw_path = f_raw.name
+            temp_files.append(seg_raw_path)
+
             for attempt in range(2):
                 try:
                     _generate_seedance_video(
+                        seg=seg,
                         image_url=public_image_url,
                         audio_url=public_seg_audio_url,
                         duration_sec=seg_dur,
@@ -301,10 +329,10 @@ def render_pipeline_video(
                         continue
                     raise
 
-            # 3. Подгоняем сегмент ровно под длину его аудио и единое разрешение 720x1280
+            # Шаг 3: Сведение видеосегмента с его аудиодорожкой и загрузка в облако Telegram
             res_seg = subprocess.run([
                 "ffmpeg", "-y", "-threads", "1",
-                "-i", seg_raw_path, "-i", seg_aud_path,
+                "-i", seg_raw_path, "-i", seg.audio_file.path,
                 "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
                 "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
@@ -314,17 +342,19 @@ def render_pipeline_video(
             if res_seg.returncode != 0:
                 raise RuntimeError(f"FFmpeg segment {idx} error: {res_seg.stderr[-300:]}")
 
+            tg_seg_id = upload_segment_cb(seg_sync_path, idx, total_chunks)
+            seg.segment_tg_file_id = tg_seg_id
+            seg.save(update_fields=["segment_tg_file_id"])
             segment_videos.append(seg_sync_path)
-            segment_audios.append(seg_aud_path)
 
-        # 4. Склеиваем сегменты (если их 2) и сохраняем итоговый общий MP3 в BookText
+        # Шаг 4: Склейка всех сегментов и наложение общих субтитров
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f_merged:
             merged_video_path = f_merged.name
         with tempfile.NamedTemporaryFile(suffix=".srt", delete=False) as f_srt:
             srt_path = f_srt.name
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f_out:
             final_video_path = f_out.name
-        temp_files.extend([merged_video_path, srt_path, final_video_path])
+        temp_files.extend([merged_video_path, srt_path])
 
         if len(segment_videos) == 1:
             merged_video_path = segment_videos[0]
@@ -342,7 +372,6 @@ def render_pipeline_video(
             if res_cat.returncode != 0:
                 raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
 
-        # 5. Накладываем общие субтитры поверх склеенного ролика
         total_duration = _get_media_duration(merged_video_path)
         _build_srt(full_text_en, total_duration, srt_path)
         srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
@@ -360,11 +389,12 @@ def render_pipeline_video(
         if res_final.returncode != 0:
             raise RuntimeError(f"FFmpeg subtitles error: {res_final.stderr[-300:]}")
 
-        # 6. Сохраняем финальный MP4 в GeneratedVideo.video_file
-        with open(final_video_path, "rb") as f:
-            gen_video.video_file.save(f"reel_{gen_video.pk}.mp4", ContentFile(f.read()), save=True)
+        # После успешной сборки удаляем транзитные аудиофайлы сегментов с диска
+        for seg in gen_video.segments.all():
+            if seg.audio_file:
+                seg.audio_file.delete(save=True)
 
-        return gen_video.video_file.path
+        return final_video_path
     finally:
         for p in temp_files:
             if os.path.exists(p):
