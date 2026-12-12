@@ -422,11 +422,6 @@ def render_pipeline_video(
         if res_final.returncode != 0:
             raise RuntimeError(f"FFmpeg subtitles error: {res_final.stderr[-300:]}")
 
-        # После успешной сборки удаляем транзитные аудиофайлы сегментов с диска
-        for seg in gen_video.segments.all():
-            if seg.audio_file:
-                seg.audio_file.delete(save=True)
-
         return final_video_path
     finally:
         for p in temp_files:
