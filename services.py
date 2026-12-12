@@ -216,7 +216,7 @@ def stylize_photo_to_3d(image_path: str) -> bytes:
             headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
             files={"image": ("portrait.jpg", img_file, "image/jpeg")},
             data={
-                "model": "gpt-image-1",
+                "model": "openai/gpt-image-1",
                 "prompt": (
                     "Stylized 3D animated character portrait inspired by this person, "
                     "semi-realistic Pixar and stylized digital illustration style, "
