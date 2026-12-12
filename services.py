@@ -167,12 +167,15 @@ def _split_text_chunks(text: str, max_chunk_chars: int = MAX_CHUNK_CHARS, max_ch
     if len(clean) <= max_chunk_chars:
         return [clean]
 
+    mid = len(clean) // 2
     cut = -1
-    for sep in (". ", "! ", "? ", "; ", ", "):
-        idx = clean.rfind(sep, 0, max_chunk_chars)
-        if idx >= 60:
+    # Ищем точку, восклицательный/вопросительный знак или запятую максимально близко к середине текста
+    for sep in (". ", "! ", "? ", ", "):
+        idx = clean.rfind(sep, 0, min(len(clean), max_chunk_chars))
+        if idx >= mid - 50:
             cut = idx + 1
             break
+
     if cut == -1:
         cut = clean.rfind(" ", 0, max_chunk_chars)
         if cut == -1:
