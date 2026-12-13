@@ -1,4 +1,5 @@
 import base64
+import json
 import math
 import os
 import random
@@ -167,10 +168,10 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
         return 5
 
     if total_scenes >= 3 and scene_idx == 2:
-        sec_per_word = 0.52
-        pause_sec = text.count(",") * 0.25 + len(re.findall(r"[.!?…—]+", text)) * 0.45
-        est = math.ceil(len(words) * sec_per_word + pause_sec)
-        return min(14, max(8, int(est)))
+        sec_per_word = 0.42
+        pause_sec = text.count(",") * 0.20 + len(re.findall(r"[.!?…—]+", text)) * 0.35
+        est = round(len(words) * sec_per_word + pause_sec)
+        return min(12, max(6, int(est)))
 
     sec_per_word = 0.33
     pause_sec = text.count(",") * 0.12 + len(re.findall(r"[.!?…—]+", text)) * 0.20
@@ -178,12 +179,17 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     return min(12, max(5, int(est)))
 
 
-def split_script_to_scenes(raw_text: str) -> list[str]:
-    """Разбивает текст на 1–3 сцены: вручную по '|' или '//' или по смыслу через LLM."""
+def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
+    """
+    Разбивает текст на 1–3 сцены и возвращает список (text_chunk, duration_sec):
+    - При наличии '|' или '//' делит строго по разделителям пользователя.
+    - Иначе через LLM делит по смыслу на 3 сцены, НЕ меняя ни одного слова автора,
+      и рассчитывает точную длительность речи (5..12 с) под ритм каждой сцены.
+    """
     text = raw_text.strip()
     if "|" in text or "//" in text:
-        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
-        return parts[:MAX_CHUNKS]
+        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()][:MAX_CHUNKS]
+        return [(p, estimate_scene_duration(p, i + 1, len(parts))) for i, p in enumerate(parts)]
 
     clean = " ".join(text.split())
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
@@ -200,33 +206,47 @@ def split_script_to_scenes(raw_text: str) -> list[str]:
                         {
                             "role": "system",
                             "content": (
-                                "You are a short-form video script editor. Split the English text into 3 logical scenes "
-                                "(Scene 1: Intro/Hook, Scene 2: Main emotional excerpt, Scene 3: Closing/Call-to-action). "
-                                f"Each scene MUST be strictly under {MAX_CHUNK_CHARS} characters (so each takes 7-11 seconds of speech). "
-                                "If the input text is too long, condense the middle while keeping the opening hook and the exact closing CTA. "
-                                "Separate the 3 scenes ONLY with the pipe symbol '|'. Return nothing else."
+                                "You are a video timing director. Split the given English text into 1 to 3 logical spoken scenes "
+                                "(1: Intro/Hook, 2: Main excerpt, 3: Closing/CTA). "
+                                "CRITICAL RULE: Do NOT change, add, delete, or paraphrase ANY words or punctuation from the user's text. "
+                                "Keep the exact wording verbatim. "
+                                "For each scene, estimate the exact spoken duration in integer seconds (between 5 and 12): "
+                                "fast/casual speech ~2.6 words/sec, dramatic/poetic lines with pauses ~1.9 words/sec, plus 0.5s buffer. "
+                                "Return ONLY a JSON object: {\"scenes\": [{\"text\": \"exact verbatim slice\", \"duration\": 6}]}"
                             ),
                         },
                         {"role": "user", "content": clean},
                     ],
-                    "temperature": 0.3,
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.1,
                 },
                 timeout=30,
             )
             if resp.status_code == 200:
-                ai_out = resp.json()["choices"][0]["message"]["content"].strip()
-                parts = [re.sub(r"\s+", " ", p).strip() for p in ai_out.split("|") if p.strip()]
-                if 1 <= len(parts) <= MAX_CHUNKS and all(len(p) <= MAX_CHUNK_CHARS + 25 for p in parts):
-                    return parts
+                data = json.loads(resp.json()["choices"][0]["message"]["content"])
+                raw_scenes = data.get("scenes") or []
+                result = []
+                for idx, item in enumerate(raw_scenes[:MAX_CHUNKS], start=1):
+                    sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
+                    if not sc_txt:
+                        continue
+                    dur = int(item.get("duration") or estimate_scene_duration(sc_txt, idx, len(raw_scenes)))
+                    dur = min(12, max(5, dur))
+                    result.append((sc_txt, dur))
+                if result:
+                    return result
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
+    # Резервное деление на 1..3 части
     if len(clean) <= MAX_CHUNK_CHARS:
-        return [clean]
+        return [(clean, estimate_scene_duration(clean, 1, 1))]
     words = clean.split()
     n = min(MAX_CHUNKS, max(2, math.ceil(len(clean) / MAX_CHUNK_CHARS)))
     per_part = math.ceil(len(words) / n)
-    return [" ".join(words[i:i + per_part]) for i in range(0, len(words), per_part)][:MAX_CHUNKS]
+    parts = [" ".join(words[i:i + per_part]) for i in range(0, len(words), per_part)][:MAX_CHUNKS]
+    return [(p, estimate_scene_duration(p, i + 1, len(parts))) for i, p in enumerate(parts)]
+
 
 def _get_media_duration(file_path: str) -> float:
     out = subprocess.check_output([

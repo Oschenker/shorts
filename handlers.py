@@ -76,14 +76,15 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
         parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
         if not parts and project.book:
             scenes = split_script_to_scenes(project.book.text_en)
-            for idx, sc_text in enumerate(scenes, start=1):
+            for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
                 ProjectAsset.objects.create(
                     project=project,
                     asset_type="AUDIO_PART",
                     index=idx,
                     text_chunk=sc_text,
-                    duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
+                    duration_sec=dur_sec,
                 )
+
             parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
 
         if not parts:
@@ -404,13 +405,13 @@ def handle_text(message: dict, text: str):
         project.book = book
         project.title = f"Проект #{project.id} ({clean_text[:24]}...)"
         project.assets.all().delete()
-        for idx, sc_text in enumerate(scenes, start=1):
+        for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
             ProjectAsset.objects.create(
                 project=project,
                 asset_type="AUDIO_PART",
                 index=idx,
                 text_chunk=sc_text,
-                duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
+                duration_sec=dur_sec,
             )
 
         user.state = "IDLE"
@@ -520,14 +521,15 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.book = book
                 project.title = f"{book.author} — {book.book_title}"[:180]
                 project.assets.all().delete()
-                for idx, sc_text in enumerate(scenes, start=1):
+                for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
                     ProjectAsset.objects.create(
                         project=project,
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
-                        duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
+                        duration_sec=dur_sec,
                     )
+
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
                 project.current_step = "1_TEXT"
@@ -548,13 +550,13 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.book = book
                 project.title = f"{item['author']} — {item['book_title']}"[:180]
                 project.assets.all().delete()
-                for idx, sc_text in enumerate(scenes, start=1):
+                for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
                     ProjectAsset.objects.create(
                         project=project,
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
-                        duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
+                        duration_sec=dur_sec,
                     )
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
