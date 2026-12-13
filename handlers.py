@@ -151,16 +151,22 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
         })
 
     elif step == "3_HERO":
-        heroes = HeroPhoto.objects.order_by("-id")[:8]
-        btns = [[{"text": f"🖼 {h.title}", "callback_data": f"proj:{pid}:pick_hero:{h.id}"}] for h in heroes]
-        btns.append([{"text": "⬆️ Загрузить новое фото", "callback_data": f"proj:{pid}:upload_hero"}])
-        btns.append([{"text": "⬅️ Назад к озвучке", "callback_data": f"proj:{pid}:goto:2_AUDIO"}])
+        user.state = f"WAIT_HERO:{pid}"
+        user.save(update_fields=["state", "updated_at"])
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🖼 Выбрать из галереи (с превью)", "switch_inline_query_current_chat": "heroes"}],
+                [{"text": "⬆️ Загрузить новое фото", "callback_data": f"proj:{pid}:upload_hero"}],
+                [{"text": "⬅️ Назад к озвучке", "callback_data": f"proj:{pid}:goto:2_AUDIO"}],
+            ]
+        }
         tg_post("sendMessage", {
             "chat_id": user.chat_id,
-            "text": f"<b>Шаг 3 из 5 — Выбор персонажа (Проект #{pid})</b>\n\nВыберите героя из базы или загрузите новое фото:",
+            "text": f"<b>Шаг 3 из 5 — Выбор персонажа (Проект #{pid})</b>\n\nОткройте галерею с превью или отправьте новое фото:",
             "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": btns},
+            "reply_markup": kb,
         })
+
 
     elif step == "4_ART":
         h = project.photo
@@ -414,6 +420,26 @@ def handle_text(message: dict, text: str):
     user = get_or_create_user(chat_id, message.get("from", {}))
     clean_text = text.strip()
 
+    if clean_text.startswith("/pick_hero_"):
+        hero_id = int(clean_text.replace("/pick_hero_", "").strip())
+        hero = HeroPhoto.objects.filter(id=hero_id).first()
+        # Находим открытый проект (из WAIT_HERO:<pid> или последний активный проект пользователя)
+        if user.state.startswith("WAIT_HERO:"):
+            proj_id = int(user.state.split(":")[1])
+            project = GeneratedVideo.objects.filter(id=proj_id, user=user).first()
+        else:
+            project = GeneratedVideo.objects.filter(user=user).order_by("-updated_at").first()
+
+        if hero and project:
+            user.state = "IDLE"
+            user.save(update_fields=["state", "updated_at"])
+            project.photo = hero
+            project.assets.filter(asset_type__in=["VIDEO_PART", "FINAL_VIDEO"]).delete()
+            project.current_step = "4_ART"
+            project.save(update_fields=["photo", "current_step", "updated_at"])
+            show_project_step(user, project)
+        return
+
     if user.state.startswith("WAIT_TEXT:"):
         proj_id = int(user.state.split(":")[1])
         project = GeneratedVideo.objects.filter(id=proj_id, user=user).first()
@@ -652,5 +678,22 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
 
 
 def handle_inline_query(inline_query_id: str, tg_from: dict, query: str):
-    tg_post("answerInlineQuery", {"inline_query_id": inline_query_id, "results": [], "cache_time": 10})
+    heroes = HeroPhoto.objects.order_by("-id")[:25]
+    results = []
+    for h in heroes:
+        if not h.image:
+            continue
+        img_url = f"{SITE_DOMAIN}{h.image.url}"
+        results.append({
+            "type": "photo",
+            "id": str(h.id),
+            "photo_url": img_url,
+            "thumb_url": img_url,
+            "title": h.title,
+            "input_message_content": {
+                "message_text": f"/pick_hero_{h.id}",
+            },
+        })
+    tg_post("answerInlineQuery", {"inline_query_id": inline_query_id, "results": results, "cache_time": 5})
+
 
