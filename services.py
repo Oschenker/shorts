@@ -154,9 +154,33 @@ def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt
 
     _build_srt(fallback_text, duration, srt_out)
 
-def estimate_scene_duration(text: str) -> int:
-    words = len(re.findall(r"\S+", text))
-    return min(12, max(5, round(words / 2.6)))
+def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1) -> int:
+    """
+    Адаптивно оценивает длительность сцены (5..12 с):
+    - Считает слова (~0.42 сек на слово)
+    - Добавляет время на смысловые паузы (точки, запятые, многоточия, тире)
+    - Для центральной художественной сцены (scene_idx == 2) даёт более размеренный поэтический темп
+    """
+    words = re.findall(r"\S+", text)
+    if not words:
+        return 5
+
+    # Базовое время речи: для художественной сцены (2) темп чуть медленнее, чем для интро/призыва
+    sec_per_word = 0.48 if (total_scenes >= 3 and scene_idx == 2) else 0.40
+    base_sec = len(words) * sec_per_word
+
+    # Добавляем микропаузы на знаки препинания
+    commas = text.count(",")
+    stops = len(re.findall(r"[.!?…—]+", text))
+    pause_sec = commas * 0.25 + stops * 0.45
+
+    est = math.ceil(base_sec + pause_sec)
+    return min(12, max(5, int(est)))
+
+
+# def estimate_scene_duration(text: str) -> int:
+#     words = len(re.findall(r"\S+", text))
+#     return min(12, max(5, round(words / 2.6)))
 
 def split_script_to_scenes(raw_text: str) -> list[str]:
     """Разбивает текст на 1–3 сцены: вручную по '|' или '//' или по смыслу через LLM."""
