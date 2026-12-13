@@ -200,14 +200,15 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
                         {
                             "role": "system",
                             "content": (
-                                "Split the given English text by MEANING and natural sentence boundaries into as many spoken scenes as needed "
-                                "so that each scene takes between 5 and 13 seconds when spoken at a natural, comfortable pace.\n"
-                                "RULES:\n"
-                                "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT delete, add, or change anything).\n"
-                                "2. Do NOT split short greetings or short closing calls-to-action unnecessarily.\n"
-                                "3. Estimate the realistic spoken duration in integer seconds (5..14) for each scene.\n"
+                                "Group the given English text by MEANING into coherent spoken scenes, where EACH scene is 7 to 12 seconds long (around 13 to 22 words).\n"
+                                "CRITICAL RULES:\n"
+                                "1. NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
+                                "merge consecutive short sentences into one unified scene (e.g. greeting + question + lead-in = ONE scene of ~6-7s).\n"
+                                "2. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT delete, add, or change anything).\n"
+                                "3. Estimate realistic spoken duration in integer seconds (5..13): ~2.5 words/sec for conversational intro/outro, ~1.8 words/sec for poetic lines with commas/pauses.\n"
                                 "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 7}]}"
                             ),
+
                         },
                         {"role": "user", "content": clean},
                     ],
