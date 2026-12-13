@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, ProjectAsset, TgUser
 from shorts.services import (
+    ART_STYLE_PRESETS,
     generate_padded_tts,
     get_random_emotional_excerpt,
     render_project_video,
@@ -176,9 +177,13 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
             show_project_step(user, project)
             return
 
+        style_btns = [
+            [{"text": cfg["label"], "callback_data": f"proj:{pid}:make_art:{s_key}"}]
+            for s_key, cfg in ART_STYLE_PRESETS.items()
+        ]
         kb = {
             "inline_keyboard": [
-                [{"text": "🎨 Сделать гиперреалистичный арт", "callback_data": f"proj:{pid}:make_art"}],
+                *style_btns,
                 [{"text": "➡️ Оставить текущее изображение", "callback_data": f"proj:{pid}:goto:5_VIDEO"}],
                 [{"text": "⬅️ Назад к выбору героя", "callback_data": f"proj:{pid}:goto:3_HERO"}],
             ]
@@ -191,7 +196,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                     "caption": (
                         f"<b>Шаг 4 из 5 — Стилизация героя (Проект #{pid})</b>\n\n"
                         f"Текущий персонаж: <b>{h.title}</b>\n"
-                        f"💡 <i>Для фотореалистичных моделей рекомендуется сделать стилизацию под гиперреалистичный арт (защита от фильтра дипфейков).</i>"
+                        f"Выберите стиль художественной обработки (защита от фильтра дипфейков):"
                     ),
                     "parse_mode": "HTML",
                     "reply_markup": json.dumps(kb),
@@ -199,6 +204,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 files={"photo": img_f},
                 timeout=30,
             )
+
 
     elif step == "5_VIDEO":
         h = project.photo
@@ -651,19 +657,20 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                     project.save(update_fields=["photo", "current_step", "updated_at"])
                     show_project_step(user, project)
 
-        case ["proj", pid, "make_art"]:
+        case ["proj", pid, "make_art", style_key]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
                 if not project.photo:
                     return
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "🎨 Создаю гиперреалистичный арт-портрет (~15–25 сек)..."})
+                preset_label = ART_STYLE_PRESETS.get(style_key, {}).get("label", style_key)
+                tg_post("sendMessage", {"chat_id": chat_id, "text": f"🎨 Создаю арт ({preset_label}, ~15–25 сек)..."})
                 try:
-                    art_bytes = stylize_photo_to_3d(project.photo.image.path)
+                    art_bytes = stylize_photo_to_3d(project.photo.image.path, style_key=style_key)
                     art_hero = HeroPhoto(
                         user=user,
-                        title=f"{project.photo.title} (HyperArt)",
+                        title=f"{project.photo.title} ({style_key})",
                         is_stylized=True,
                     )
-                    art_hero.image.save(f"hero_art_{project.photo.id}.jpg", ContentFile(art_bytes), save=True)
+                    art_hero.image.save(f"hero_art_{project.photo.id}_{style_key}.jpg", ContentFile(art_bytes), save=True)
                     project.photo = art_hero
                     project.assets.filter(asset_type__in=["VIDEO_PART", "FINAL_VIDEO"]).delete()
                     project.current_step = "5_VIDEO"
@@ -671,6 +678,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                     show_project_step(user, project)
                 except Exception as e:
                     tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка стилизации:\n{e}"})
+
 
         case ["proj", pid, "render"]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():

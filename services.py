@@ -75,6 +75,80 @@ FALLBACK_EXCERPTS = [
     },
 ]
 
+ART_STYLE_PRESETS = {
+    "original": {
+        "label": "🌫 Как в исходнике (Moody)",
+        "prompt": (
+            "strictly preserving the exact original lighting, cool muted gray color palette, "
+            "shadows, clothing and moody atmosphere of the source image"
+        ),
+    },
+    "cinematic": {
+        "label": "🎬 Тёплый кинематик (3D)",
+        "prompt": (
+            "stylized 3D animated character aesthetic, soft warm cinematic studio lighting, "
+            "shallow depth of field, subtle bokeh lights in background"
+        ),
+    },
+    "arcane": {
+        "label": "🖌 Графический роман (Arcane)",
+        "prompt": (
+            "hand-painted stylized digital art in the style of a modern graphic novel and Arcane animation, "
+            "expressive painterly brushwork, dramatic rim lighting, rich textures"
+        ),
+    },
+    "bw": {
+        "label": "🖤 Чёрно-белый нуар (B&W)",
+        "prompt": (
+            "dramatic black and white monochrome graphic novel portrait, deep expressive shadows, "
+            "high contrast, fine artistic ink and charcoal shading, timeless noir atmosphere"
+        ),
+    },
+    "oil": {
+        "label": "🖼 Классическая живопись (Oil)",
+        "prompt": (
+            "fine art classical oil painting portrait, visible canvas and brush strokes, "
+            "soft Rembrandt studio lighting, rich muted tones"
+        ),
+    },
+}
+
+def stylize_photo_to_3d(image_path: str, style_key: str = "original") -> bytes:
+    """Превращает портрет в стилизованный арт выбранного стиля (проходит анти-дипфейк фильтр, JPEG ~150 КБ)."""
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+
+    preset = ART_STYLE_PRESETS.get(style_key, ART_STYLE_PRESETS["original"])
+    prompt = (
+        f"Semi-realistic stylized digital illustration portrait of this person, "
+        f"mature facial proportions, painterly brushwork texture, detailed expressive eyes and hair, "
+        f"{preset['prompt']}, vertical 9:16 portrait, clearly artistic digital illustration, not a photograph"
+    )
+
+    with open(image_path, "rb") as img_file:
+        resp = requests.post(
+            f"{PROXYAPI_BASE_URL}images/edits",
+            headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
+            files={"image": ("portrait.jpg", img_file, "image/jpeg")},
+            data={
+                "model": "openai/gpt-image-2.6-flare",
+                "prompt": prompt,
+                "size": "1024x1536",
+            },
+            timeout=120,
+        )
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
+
+    data = resp.json()
+    item = data["data"][0]
+    if item.get("b64_json"):
+        return _compress_to_jpeg(base64.b64decode(item["b64_json"]))
+    if item.get("url"):
+        return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
+    raise RuntimeError(f"Unexpected image response format: {data}")
+
 
 def _fmt_srt_time(seconds: float) -> str:
     hrs = int(seconds // 3600)
@@ -253,41 +327,6 @@ def _compress_to_jpeg(raw_bytes: bytes, max_size: tuple[int, int] = (720, 1280))
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=88, optimize=True)
     return buf.getvalue()
-
-
-def stylize_photo_to_3d(image_path: str) -> bytes:
-    """Превращает фото в гиперреалистичный цифровой портрет (сжатый JPEG ~150 КБ)."""
-    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
-        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
-
-    with open(image_path, "rb") as img_file:
-        resp = requests.post(
-            f"{PROXYAPI_BASE_URL}images/edits",
-            headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
-            files={"image": ("portrait.jpg", img_file, "image/jpeg")},
-            data={
-                "model": "openai/gpt-image-2.6-flare",
-                "prompt": (
-                    "Hyper-realistic digital portrait painting of this person, lifelike skin texture, "
-                    "natural pores, detailed eyes and hair strands, soft cinematic studio lighting, "
-                    "warm bokeh background, vertical 9:16 portrait, ultra-detailed digital illustration "
-                    "reimagined as a fictional character"
-                ),
-                "size": "1024x1536",
-            },
-            timeout=120,
-        )
-
-    if resp.status_code != 200:
-        raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
-
-    data = resp.json()
-    item = data["data"][0]
-    if item.get("b64_json"):
-        return _compress_to_jpeg(base64.b64decode(item["b64_json"]))
-    if item.get("url"):
-        return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
-    raise RuntimeError(f"Unexpected image response format: {data}")
 
 
 def _generate_seedance_video(
