@@ -179,16 +179,10 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     return min(12, max(5, int(est)))
 
 
-def     split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
-    """
-    Разбивает текст на 1–3 сцены и возвращает список (text_chunk, duration_sec):
-    - При наличии '|' или '//' делит строго по разделителям пользователя.
-    - Иначе через LLM делит по смыслу на 3 сцены, НЕ меняя ни одного слова автора,
-      и рассчитывает точную длительность речи (5..12 с) под ритм каждой сцены.
-    """
+def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
     text = raw_text.strip()
     if "|" in text or "//" in text:
-        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()][:MAX_CHUNKS]
+        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
         return [(p, estimate_scene_duration(p, i + 1, len(parts))) for i, p in enumerate(parts)]
 
     clean = " ".join(text.split())
@@ -206,13 +200,13 @@ def     split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
                         {
                             "role": "system",
                             "content": (
-                                "You are a video timing director. Split the given English text into 2 to 4 logical spoken scenes. "
-                                "Each scene MUST be under 15 words (max 115 characters) so the actor can speak slowly with natural pauses within 7-11 seconds. "
-                                "CRITICAL RULE: Do NOT change, add, delete, or paraphrase ANY words or punctuation from the user's text."
-                                "Keep the exact wording verbatim. "
-                                "For each scene, estimate the exact spoken duration in integer seconds (between 5 and 12): "
-                                "fast/casual speech ~2.6 words/sec, dramatic/poetic lines with pauses ~1.9 words/sec, plus 0.5s buffer. "
-                                "Return ONLY a JSON object: {\"scenes\": [{\"text\": \"exact verbatim slice\", \"duration\": 6}]}"
+                                "Split the given English text by MEANING and natural sentence boundaries into as many spoken scenes as needed "
+                                "so that each scene takes between 5 and 13 seconds when spoken at a natural, comfortable pace.\n"
+                                "RULES:\n"
+                                "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT delete, add, or change anything).\n"
+                                "2. Do NOT split short greetings or short closing calls-to-action unnecessarily.\n"
+                                "3. Estimate the realistic spoken duration in integer seconds (5..14) for each scene.\n"
+                                "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 7}]}"
                             ),
                         },
                         {"role": "user", "content": clean},
@@ -226,26 +220,18 @@ def     split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
                 data = json.loads(resp.json()["choices"][0]["message"]["content"])
                 raw_scenes = data.get("scenes") or []
                 result = []
-                for idx, item in enumerate(raw_scenes[:MAX_CHUNKS], start=1):
+                for idx, item in enumerate(raw_scenes, start=1):
                     sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
                     if not sc_txt:
                         continue
-                    dur = int(item.get("duration") or estimate_scene_duration(sc_txt, idx, len(raw_scenes)))
-                    dur = min(12, max(5, dur))
+                    dur = min(14, max(5, int(item.get("duration") or estimate_scene_duration(sc_txt, idx, len(raw_scenes)))))
                     result.append((sc_txt, dur))
                 if result:
                     return result
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
-    # Резервное деление на 1..3 части
-    if len(clean) <= MAX_CHUNK_CHARS:
-        return [(clean, estimate_scene_duration(clean, 1, 1))]
-    words = clean.split()
-    n = min(MAX_CHUNKS, max(2, math.ceil(len(clean) / MAX_CHUNK_CHARS)))
-    per_part = math.ceil(len(words) / n)
-    parts = [" ".join(words[i:i + per_part]) for i in range(0, len(words), per_part)][:MAX_CHUNKS]
-    return [(p, estimate_scene_duration(p, i + 1, len(parts))) for i, p in enumerate(parts)]
+    return [(clean, estimate_scene_duration(clean, 1, 1))]
 
 
 def _get_media_duration(file_path: str) -> float:
@@ -325,9 +311,14 @@ def _generate_seedance_video(
                 "crisp, clear articulation, clean silence after the final word, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
-        elif total_chunks > 1 and seg_index == 2:
+        elif total_chunks > 1 and seg_index < total_chunks:
+            angle = (
+                "Slight side angle medium close-up"
+                if seg_index % 2 == 0
+                else "Gentle three-quarter angle medium portrait"
+            )
             scene_prompt = (
-                "Slight side angle medium close-up of the same woman from the reference image, "
+                f"{angle} of the same woman from the reference image, "
                 "speaking in a soft, soulful, melancholic young female voice with deep emotional nuance and a clear neutral American accent, "
                 f'reading aloud the exact lines once without repeating any words: "{clean_speech}". '
                 "Natural lip sync, serious and wistful facial expression throughout, strictly no smiling at all, "
@@ -343,6 +334,7 @@ def _generate_seedance_video(
                 "crisp, clear articulation, clean silence after the final word, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
+
 
 
         payload = {
