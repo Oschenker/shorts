@@ -321,8 +321,7 @@ def _generate_seedance_video(
                 "speaking in a warm, friendly, natural young female voice with a clear neutral American accent, "
                 f'saying the exact script once without repeating any words: "{clean_speech}". '
                 "Smooth natural pacing without awkward pauses, natural lip sync, expressive gaze, "
-                "crisp, clear articulation, clean silence after the final word, "
-                "preserving the exact lighting and color palette of the reference image, no background music"
+                f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
             )
         elif total_chunks > 1 and seg_index < total_chunks:
             angle = (
@@ -335,8 +334,7 @@ def _generate_seedance_video(
                 "speaking in a soft, soulful, melancholic young female voice with deep emotional nuance and a clear neutral American accent, "
                 f'reading aloud the exact lines once without repeating any words: "{clean_speech}". '
                 "Natural lip sync, serious and wistful facial expression throughout, strictly no smiling at all, "
-                "crisp, clear articulation, clean silence after the final word, "
-                "preserving the exact lighting and color palette of the reference image, no background music"
+                f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
             )
         else:
             scene_prompt = (
@@ -344,11 +342,8 @@ def _generate_seedance_video(
                 "speaking in a warm, sincere, engaging young female voice with a clear neutral American accent, "
                 f'saying the exact script once without repeating any words: "{clean_speech}". '
                 "Natural lip sync, subtle warm smile at the end, "
-                "crisp, clear articulation, clean silence after the final word, "
-                "preserving the exact lighting and color palette of the reference image, no background music"
+                f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
             )
-
-
 
         payload = {
             "model": VIDEO_MODEL,
@@ -423,13 +418,19 @@ def render_project_video(
 
         for part in script_parts:
             idx = part.index
-            dur_sec = estimate_scene_duration(part.text_chunk, scene_idx=idx, total_scenes=total_chunks)
+            dur_sec = part.duration_sec or estimate_scene_duration(
+                part.text_chunk, scene_idx=idx, total_scenes=total_chunks
+            )
             vid_part, _ = ProjectAsset.objects.get_or_create(
                 project=project,
                 asset_type="VIDEO_PART",
                 index=idx,
                 defaults={"text_chunk": part.text_chunk, "duration_sec": dur_sec},
             )
+            if not vid_part.tg_file_id and not vid_part.polling_url:
+                vid_part.text_chunk = part.text_chunk
+                vid_part.duration_sec = dur_sec
+                vid_part.save(update_fields=["text_chunk", "duration_sec"])
 
             with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
                 seg_sync_path = f_sync.name
