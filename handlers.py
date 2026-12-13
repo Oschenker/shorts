@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import traceback
@@ -323,11 +324,13 @@ def _run_project_render(user_id: int, project_id: int):
                     "Вернитесь на Шаг 3 и выберите другой стиль арта."
                 )
             else:
+                safe_err = html.escape(err_text[:800])
                 user_msg = (
-                    f"❌ Ошибка рендера:\n{err_text}\n\n"
+                    f"❌ Ошибка рендера:\n<pre>{safe_err}</pre>\n\n"
                     f"💡 <i>Готовые сцены сохранены в проекте — нажмите «Запустить рендер» ещё раз для продолжения.</i>"
                 )
             tg_post("sendMessage", {"chat_id": u.chat_id, "text": user_msg, "parse_mode": "HTML"})
+
     finally:
         if final_video_path and os.path.exists(final_video_path):
             os.remove(final_video_path)
