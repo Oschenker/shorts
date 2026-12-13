@@ -125,9 +125,15 @@ def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt
                     f"{PROXYAPI_BASE_URL}audio/transcriptions",
                     headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
                     files={"file": ("audio.mp3", af, "audio/mpeg")},
-                    data={"model": "openai/whisper-1", "response_format": "verbose_json", "language": "en"},
+                    data={
+                        "model": "openai/whisper-1",
+                        "response_format": "verbose_json",
+                        "language": "en",
+                        "prompt": fallback_text[:500],
+                    },
                     timeout=60,
                 )
+
             if resp.status_code == 200:
                 segs = resp.json().get("segments") or []
                 if segs:
@@ -161,13 +167,13 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
         return 5
 
     if total_scenes >= 3 and scene_idx == 2:
-        sec_per_word = 0.55
-        pause_sec = text.count(",") * 0.30 + len(re.findall(r"[.!?…—]+", text)) * 0.50
+        sec_per_word = 0.52
+        pause_sec = text.count(",") * 0.25 + len(re.findall(r"[.!?…—]+", text)) * 0.45
         est = math.ceil(len(words) * sec_per_word + pause_sec)
         return min(14, max(8, int(est)))
 
-    sec_per_word = 0.34
-    pause_sec = text.count(",") * 0.15 + len(re.findall(r"[.!?…—]+", text)) * 0.25
+    sec_per_word = 0.33
+    pause_sec = text.count(",") * 0.12 + len(re.findall(r"[.!?…—]+", text)) * 0.20
     est = round(len(words) * sec_per_word + pause_sec)
     return min(12, max(5, int(est)))
 
@@ -296,6 +302,7 @@ def _generate_seedance_video(
                 "speaking in a warm, friendly, natural young female voice with a clear neutral American accent, "
                 f'saying the exact script once without repeating any words: "{clean_speech}". '
                 "Smooth natural pacing without awkward pauses, natural lip sync, expressive gaze, "
+                "crisp, clear articulation, clean silence after the final word, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
         elif total_chunks > 1 and seg_index == 2:
@@ -304,6 +311,7 @@ def _generate_seedance_video(
                 "speaking in a soft, soulful, melancholic young female voice with deep emotional nuance and a clear neutral American accent, "
                 f'reading aloud the exact lines once without repeating any words: "{clean_speech}". '
                 "Natural lip sync, serious and wistful facial expression throughout, strictly no smiling at all, "
+                "crisp, clear articulation, clean silence after the final word, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
         else:
@@ -312,6 +320,7 @@ def _generate_seedance_video(
                 "speaking in a warm, sincere, engaging young female voice with a clear neutral American accent, "
                 f'saying the exact script once without repeating any words: "{clean_speech}". '
                 "Natural lip sync, subtle warm smile at the end, "
+                "crisp, clear articulation, clean silence after the final word, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
 

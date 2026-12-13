@@ -82,7 +82,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                     asset_type="AUDIO_PART",
                     index=idx,
                     text_chunk=sc_text,
-                    duration_sec=estimate_scene_duration(sc_text),
+                    duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
                 )
             parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
 
@@ -410,7 +410,7 @@ def handle_text(message: dict, text: str):
                 asset_type="AUDIO_PART",
                 index=idx,
                 text_chunk=sc_text,
-                duration_sec=estimate_scene_duration(sc_text),
+                duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
             )
 
         user.state = "IDLE"
@@ -526,7 +526,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
-                        duration_sec=estimate_scene_duration(sc_text),
+                        duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
                     )
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
@@ -554,7 +554,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
-                        duration_sec=estimate_scene_duration(sc_text),
+                        duration_sec=estimate_scene_duration(sc_text, scene_idx=idx, total_scenes=len(scenes)),
                     )
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
