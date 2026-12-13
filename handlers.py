@@ -86,6 +86,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
             user.save(update_fields=["state", "updated_at"])
             kb = {
                 "inline_keyboard": [
+                    [{"text": "📚 Выбрать из базы текстов", "callback_data": f"proj:{pid}:list_texts"}],
                     [{"text": "🎲 Случайный отрывок", "callback_data": f"proj:{pid}:rand_text"}],
                     [{"text": "⬅️ В главное меню", "callback_data": "menu:main"}],
                 ]
@@ -540,6 +541,49 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
                 show_project_step(user, project)
+
+        case ["proj", pid, "list_texts"]:
+            if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
+                books = BookText.objects.order_by("-id")[:8]
+                if not books:
+                    tg_post("sendMessage", {"chat_id": chat_id, "text": "В базе пока нет сохранённых текстов."})
+                    return
+                btns = [
+                    [{
+                        "text": f"📖 {b.book_title}: {b.text_en.strip()[:28]}...",
+                        "callback_data": f"proj:{pid}:pick_text:{b.id}",
+                    }]
+                    for b in books
+                ]
+                btns.append([{"text": "⬅️ Назад", "callback_data": f"proj:{pid}:goto:1_TEXT"}])
+                tg_post("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": "📚 Выберите текст из базы для этого проекта:",
+                    "reply_markup": {"inline_keyboard": btns},
+                })
+
+        case ["proj", pid, "pick_text", bid]:
+            project = GeneratedVideo.objects.filter(id=int(pid), user=user).first()
+            book = BookText.objects.filter(id=int(bid)).first()
+            if project and book:
+                tg_post("sendMessage", {"chat_id": chat_id, "text": "🧠 Разбиваю выбранный текст на смысловые сцены..."})
+                scenes = split_script_to_scenes(book.text_en)
+                project.book = book
+                project.title = f"{book.author} — {book.book_title}"[:180]
+                project.assets.all().delete()
+                for idx, sc_text in enumerate(scenes, start=1):
+                    ProjectAsset.objects.create(
+                        project=project,
+                        asset_type="AUDIO_PART",
+                        index=idx,
+                        text_chunk=sc_text,
+                    )
+                user.state = "IDLE"
+                user.save(update_fields=["state", "updated_at"])
+                project.current_step = "1_TEXT"
+                project.save(update_fields=["book", "title", "current_step", "updated_at"])
+                show_project_step(user, project)
+
 
         case ["proj", pid, "do_tts"]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
