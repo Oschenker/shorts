@@ -1,6 +1,5 @@
 import json
 import os
-import tempfile
 import traceback
 from datetime import timedelta
 
@@ -13,7 +12,7 @@ from django.utils import timezone
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, ProjectAsset, TgUser
 from shorts.services import (
     ART_STYLE_PRESETS,
-    generate_padded_tts,
+    estimate_scene_duration,
     get_random_emotional_excerpt,
     render_project_video,
     split_script_to_scenes,
@@ -25,12 +24,7 @@ SITE_DOMAIN = getattr(settings, "SITE_BASE_URL", "https://oschenker.ru").rstrip(
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
 
-# API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
-# FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
-# BOT_TOKEN = getattr(settings, "SHORTS_BOT_TOKEN", os.environ.get("SHORTS_BOT_TOKEN", ""))
-
 SESSION = requests.Session()
-
 
 def tg_post(method: str, payload: dict):
     try:
@@ -39,7 +33,6 @@ def tg_post(method: str, payload: dict):
             print(f"TG API Error [{method}]: {r.status_code} {r.text}", flush=True)
     except Exception as e:
         print(f"TG Request Exception [{method}]: {e}", flush=True)
-
 
 def get_or_create_user(chat_id: int, tg_from: dict) -> TgUser:
     user, _ = TgUser.objects.get_or_create(
@@ -50,7 +43,6 @@ def get_or_create_user(chat_id: int, tg_from: dict) -> TgUser:
         },
     )
     return user
-
 
 def send_main_menu(user: TgUser, prefix: str = ""):
     user.state = "IDLE"
@@ -75,14 +67,26 @@ def send_main_menu(user: TgUser, prefix: str = ""):
     }
     tg_post("sendMessage", {"chat_id": user.chat_id, "text": text, "parse_mode": "HTML", "reply_markup": kb})
 
-
 def show_project_step(user: TgUser, project: GeneratedVideo):
+    """4-шаговый мастер: 1_TEXT -> 3_HERO -> 4_ART -> 5_VIDEO (совместимо со старыми кодами шагов в БД)."""
     step = project.current_step
     pid = project.id
 
-    if step == "1_TEXT":
-        audio_parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
-        if not audio_parts:
+    if step in ("1_TEXT", "2_AUDIO"):
+        parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
+        if not parts and project.book:
+            scenes = split_script_to_scenes(project.book.text_en)
+            for idx, sc_text in enumerate(scenes, start=1):
+                ProjectAsset.objects.create(
+                    project=project,
+                    asset_type="AUDIO_PART",
+                    index=idx,
+                    text_chunk=sc_text,
+                    duration_sec=estimate_scene_duration(sc_text),
+                )
+            parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
+
+        if not parts:
             user.state = f"WAIT_TEXT:{pid}"
             user.save(update_fields=["state", "updated_at"])
             kb = {
@@ -95,61 +99,33 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
             tg_post("sendMessage", {
                 "chat_id": user.chat_id,
                 "text": (
-                    f"<b>Шаг 1 из 5 — Сценарий (Проект #{pid})</b>\n\n"
-                    f"Отправьте английский текст в чат.\n"
-                    f"💡 <i>Можете поставить символ <code>|</code> в местах смысловых пауз (до 3 частей: Интро | Отрывок | Призыв), "
-                    f"либо бот разобьёт текст автоматически через ИИ.</i>"
+                    f"<b>Шаг 1 из 4 — Сценарий (Проект #{pid})</b>\n\n"
+                    f"Отправьте английский текст в чат или выберите из базы.\n"
+                    f"💡 <i>Можете поставить символ <code>|</code> в местах смысловых пауз (до 3 сцен: Интро | Отрывок | Призыв), "
+                    f"либо ИИ разобьёт текст сам.</i>"
                 ),
                 "parse_mode": "HTML",
                 "reply_markup": kb,
             })
         else:
+            total_sec = sum(a.duration_sec or estimate_scene_duration(a.text_chunk) for a in parts)
             scenes_txt = "\n\n".join(
-                f"<b>Сцена {a.index}</b> ({len(a.text_chunk)} симв.):\n<i>«{a.text_chunk}»</i>"
-                for a in audio_parts
+                f"<b>Сцена {a.index}</b> (~{a.duration_sec or estimate_scene_duration(a.text_chunk)}с):\n<i>«{a.text_chunk}»</i>"
+                for a in parts
             )
             kb = {
                 "inline_keyboard": [
-                    [{"text": "🎙 Озвучить эти сцены ➡️", "callback_data": f"proj:{pid}:do_tts"}],
+                    [{"text": "✅ Утвердить сценарий и выбрать героя ➡️", "callback_data": f"proj:{pid}:goto:3_HERO"}],
                     [{"text": "✏️ Изменить / разбить текст заново", "callback_data": f"proj:{pid}:edit_text"}],
                     [{"text": "⬅️ В главное меню", "callback_data": "menu:main"}],
                 ]
             }
             tg_post("sendMessage", {
                 "chat_id": user.chat_id,
-                "text": f"<b>Шаг 1 из 5 — Проверка сценария (Проект #{pid})</b>\n\n{scenes_txt}",
+                "text": f"<b>Шаг 1 из 4 — Проверка сценария (Проект #{pid}, ~{total_sec}с)</b>\n\n{scenes_txt}",
                 "parse_mode": "HTML",
                 "reply_markup": kb,
             })
-
-    elif step == "2_AUDIO":
-        audio_parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
-        total_sec = sum(a.duration_sec for a in audio_parts)
-        summary = "\n".join(
-            f"• Часть {a.index}: <b>{a.duration_sec} сек</b> ({'✅ готово' if a.tg_file_id else '⏳ не озвучено'})"
-            for a in audio_parts
-        )
-        re_btns = [
-            {"text": f"🔄 Переозвучить {a.index}", "callback_data": f"proj:{pid}:re_tts:{a.index}"}
-            for a in audio_parts
-        ]
-        kb = {
-            "inline_keyboard": [
-                [{"text": "✅ Озвучка супер, выбрать героя ➡️", "callback_data": f"proj:{pid}:goto:3_HERO"}],
-                re_btns,
-                [{"text": "⬅️ Назад к сценарию", "callback_data": f"proj:{pid}:goto:1_TEXT"}],
-            ]
-        }
-        tg_post("sendMessage", {
-            "chat_id": user.chat_id,
-            "text": (
-                f"<b>Шаг 2 из 5 — Проверка озвучки (Проект #{pid})</b>\n\n"
-                f"{summary}\nОбщий хронометраж: <b>{total_sec} сек</b>\n\n"
-                f"Прослушайте аудиофайлы выше. Если всё устраивает — переходите к выбору персонажа:"
-            ),
-            "parse_mode": "HTML",
-            "reply_markup": kb,
-        })
 
     elif step == "3_HERO":
         user.state = f"WAIT_HERO:{pid}"
@@ -158,16 +134,15 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
             "inline_keyboard": [
                 [{"text": "🖼 Выбрать из галереи (с превью)", "switch_inline_query_current_chat": "heroes"}],
                 [{"text": "⬆️ Загрузить новое фото", "callback_data": f"proj:{pid}:upload_hero"}],
-                [{"text": "⬅️ Назад к озвучке", "callback_data": f"proj:{pid}:goto:2_AUDIO"}],
+                [{"text": "⬅️ Назад к сценарию", "callback_data": f"proj:{pid}:goto:1_TEXT"}],
             ]
         }
         tg_post("sendMessage", {
             "chat_id": user.chat_id,
-            "text": f"<b>Шаг 3 из 5 — Выбор персонажа (Проект #{pid})</b>\n\nОткройте галерею с превью или отправьте новое фото:",
+            "text": f"<b>Шаг 2 из 4 — Выбор персонажа (Проект #{pid})</b>\n\nОткройте галерею с превью или отправьте новое фото:",
             "parse_mode": "HTML",
             "reply_markup": kb,
         })
-
 
     elif step == "4_ART":
         h = project.photo
@@ -194,7 +169,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 data={
                     "chat_id": user.chat_id,
                     "caption": (
-                        f"<b>Шаг 4 из 5 — Стилизация героя (Проект #{pid})</b>\n\n"
+                        f"<b>Шаг 3 из 4 — Стилизация героя (Проект #{pid})</b>\n\n"
                         f"Текущий персонаж: <b>{h.title}</b>\n"
                         f"Выберите стиль художественной обработки (защита от фильтра дипфейков):"
                     ),
@@ -205,13 +180,13 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 timeout=30,
             )
 
-
     elif step == "5_VIDEO":
         h = project.photo
-        audio_parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
-        total_sec = sum(a.duration_sec for a in audio_parts)
+        parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
+        total_sec = sum(a.duration_sec or estimate_scene_duration(a.text_chunk) for a in parts)
         scenes_preview = "\n".join(
-            f"• <b>Сцена {a.index} ({a.duration_sec}с):</b> <i>{a.text_chunk}</i>" for a in audio_parts
+            f"• <b>Сцена {a.index} (~{a.duration_sec or estimate_scene_duration(a.text_chunk)}с):</b> <i>{a.text_chunk}</i>"
+            for a in parts
         )
 
         kb = {
@@ -227,9 +202,9 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 data={
                     "chat_id": user.chat_id,
                     "caption": (
-                        f"<b>Шаг 5 из 5 — Финальная сборка (Проект #{pid})</b>\n\n"
+                        f"<b>Шаг 4 из 4 — Финальная сборка (Проект #{pid})</b>\n\n"
                         f"🖼 <b>Герой:</b> {h.title}\n"
-                        f"⏱ <b>Длительность:</b> ~{total_sec} сек ({len(audio_parts)} сцены)\n\n"
+                        f"⏱ <b>Длительность:</b> ~{total_sec} сек ({len(parts)} сцены, прямая озвучка Seedance)\n\n"
                         f"{scenes_preview}"
                     ),
                     "parse_mode": "HTML",
@@ -238,39 +213,6 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 files={"photo": img_f},
                 timeout=30,
             )
-
-
-def _synthesize_project_audio(user: TgUser, project: GeneratedVideo, only_index: int | None = None):
-    parts = project.assets.filter(asset_type="AUDIO_PART").order_by("index")
-    if only_index is not None:
-        parts = parts.filter(index=only_index)
-
-    for part in parts:
-        with tempfile.NamedTemporaryFile(suffix=f"_p{part.index}.mp3", delete=False) as tmp_f:
-            tmp_mp3 = tmp_f.name
-        try:
-            dur_sec = generate_padded_tts(part.text_chunk, tmp_mp3)
-            with open(tmp_mp3, "rb") as f:
-                part.local_file.save(f"proj_{project.pk}_a{part.index}.mp3", ContentFile(f.read()), save=False)
-            part.duration_sec = dur_sec
-            with open(part.local_file.path, "rb") as af:
-                r = SESSION.post(
-                    f"{API_BASE}/sendAudio",
-                    data={
-                        "chat_id": user.chat_id,
-                        "caption": f"🎙 <b>Сцена {part.index}</b> ({dur_sec} сек): <i>{part.text_chunk}</i>",
-                        "parse_mode": "HTML",
-                    },
-                    files={"audio": af},
-                    timeout=60,
-                )
-            if r.ok:
-                part.tg_file_id = r.json().get("result", {}).get("audio", {}).get("file_id", "")
-            part.save(update_fields=["local_file", "duration_sec", "tg_file_id"])
-        finally:
-            if os.path.exists(tmp_mp3):
-                os.remove(tmp_mp3)
-
 
 def _run_project_render(user_id: int, project_id: int):
     final_video_path = None
@@ -370,7 +312,7 @@ def _run_project_render(user_id: int, project_id: int):
             if "may contain real person" in err_text:
                 user_msg = (
                     "⚠️ <b>Сработал фильтр реального лица</b>\n\n"
-                    "Вернитесь на Шаг 4 и сделайте гиперреалистичный арт из фото."
+                    "Вернитесь на Шаг 3 и выберите другой стиль арта."
                 )
             else:
                 user_msg = (
@@ -381,20 +323,20 @@ def _run_project_render(user_id: int, project_id: int):
     finally:
         if final_video_path and os.path.exists(final_video_path):
             os.remove(final_video_path)
+
 def handle_start(message: dict):
     chat_id = message["chat"]["id"]
     user = get_or_create_user(chat_id, message.get("from", {}))
     send_main_menu(user)
 
-
 def handle_photo(message: dict, photo_obj: dict):
     chat_id = message["chat"]["id"]
     user = get_or_create_user(chat_id, message.get("from", {}))
 
-    if not user.state.startswith("WAIT_PHOTO:"):
+    if not (user.state.startswith("WAIT_PHOTO:") or user.state.startswith("WAIT_HERO:")):
         tg_post("sendMessage", {
             "chat_id": chat_id,
-            "text": "Чтобы загрузить героя, откройте проект и перейдите на Шаг 3 (Выбор персонажа).",
+            "text": "Чтобы загрузить героя, откройте проект и перейдите на Шаг 2 (Выбор персонажа).",
         })
         return
 
@@ -420,7 +362,6 @@ def handle_photo(message: dict, photo_obj: dict):
     project.save(update_fields=["photo", "current_step", "updated_at"])
     show_project_step(user, project)
 
-
 def handle_text(message: dict, text: str):
     chat_id = message["chat"]["id"]
     user = get_or_create_user(chat_id, message.get("from", {}))
@@ -429,7 +370,6 @@ def handle_text(message: dict, text: str):
     if clean_text.startswith("/pick_hero_"):
         hero_id = int(clean_text.replace("/pick_hero_", "").strip())
         hero = HeroPhoto.objects.filter(id=hero_id).first()
-        # Находим открытый проект (из WAIT_HERO:<pid> или последний активный проект пользователя)
         if user.state.startswith("WAIT_HERO:"):
             proj_id = int(user.state.split(":")[1])
             project = GeneratedVideo.objects.filter(id=proj_id, user=user).first()
@@ -470,6 +410,7 @@ def handle_text(message: dict, text: str):
                 asset_type="AUDIO_PART",
                 index=idx,
                 text_chunk=sc_text,
+                duration_sec=estimate_scene_duration(sc_text),
             )
 
         user.state = "IDLE"
@@ -481,6 +422,7 @@ def handle_text(message: dict, text: str):
         return
 
     send_main_menu(user, "Выберите действие в меню:")
+
 def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
     tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
     user = get_or_create_user(chat_id, tg_from)
@@ -501,7 +443,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
             icon_map = {"DONE": "✅", "PROCESSING": "⏳", "ERROR": "❌", "DRAFT": "📝"}
             btns = [
                 [{
-                    "text": f"{icon_map.get(p.status, '🎬')} {p.title or f'Проект #{p.id}'} [{p.get_current_step_display()}]",
+                    "text": f"{icon_map.get(p.status, '🎬')} {p.title or f'Проект #{p.id}'}",
                     "callback_data": f"proj:{p.id}:open",
                 }]
                 for p in projects
@@ -531,7 +473,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                         err_short = project.error_message[:500]
                         tg_post("sendMessage", {
                             "chat_id": chat_id,
-                            "text": f"⚠️ <b>Последняя ошибка проекта:</b>\n<pre>{err_short}</pre>",
+                            "text": f"⚠️ <b>Последняя ошибка проекта:</b>\n{err_short}",
                             "parse_mode": "HTML",
                         })
                     show_project_step(user, project)
@@ -547,31 +489,6 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.assets.all().delete()
                 project.current_step = "1_TEXT"
                 project.save(update_fields=["current_step", "updated_at"])
-                show_project_step(user, project)
-
-        case ["proj", pid, "rand_text"]:
-            if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
-                item = get_random_emotional_excerpt()
-                scenes = split_script_to_scenes(item["text_en"])
-                book = BookText.objects.create(
-                    author=item["author"],
-                    book_title=item["book_title"],
-                    publisher=item["publisher"],
-                    amazon_url=item["amazon_url"],
-                    text_en=item["text_en"],
-                )
-                project.book = book
-                project.title = f"{item['author']} — {item['book_title']}"[:180]
-                project.assets.all().delete()
-                for idx, sc_text in enumerate(scenes, start=1):
-                    ProjectAsset.objects.create(
-                        project=project,
-                        asset_type="AUDIO_PART",
-                        index=idx,
-                        text_chunk=sc_text,
-                    )
-                user.state = "IDLE"
-                user.save(update_fields=["state", "updated_at"])
                 show_project_step(user, project)
 
         case ["proj", pid, "list_texts"]:
@@ -609,6 +526,7 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
+                        duration_sec=estimate_scene_duration(sc_text),
                     )
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
@@ -616,46 +534,37 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.save(update_fields=["book", "title", "current_step", "updated_at"])
                 show_project_step(user, project)
 
-
-        case ["proj", pid, "do_tts"]:
+        case ["proj", pid, "rand_text"]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
-                tg_post("sendMessage", {"chat_id": chat_id, "text": "🎙 Озвучиваю сцены через ElevenLabs..."})
-                try:
-                    _synthesize_project_audio(user, project)
-                    project.current_step = "2_AUDIO"
-                    project.save(update_fields=["current_step", "updated_at"])
-                    show_project_step(user, project)
-                except Exception as e:
-                    tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка озвучки:\n{e}"})
-
-        case ["proj", pid, "re_tts", idx_str]:
-            if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
-                idx = int(idx_str)
-                project.assets.filter(asset_type="VIDEO_PART", index=idx).delete()
-                project.assets.filter(asset_type="FINAL_VIDEO").delete()
-                tg_post("sendMessage", {"chat_id": chat_id, "text": f"🔄 Переозвучиваю сцену {idx}..."})
-                try:
-                    _synthesize_project_audio(user, project, only_index=idx)
-                    show_project_step(user, project)
-                except Exception as e:
-                    tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка переозвучки:\n{e}"})
+                item = get_random_emotional_excerpt()
+                scenes = split_script_to_scenes(item["text_en"])
+                book = BookText.objects.create(
+                    author=item["author"],
+                    book_title=item["book_title"],
+                    publisher=item["publisher"],
+                    amazon_url=item["amazon_url"],
+                    text_en=item["text_en"],
+                )
+                project.book = book
+                project.title = f"{item['author']} — {item['book_title']}"[:180]
+                project.assets.all().delete()
+                for idx, sc_text in enumerate(scenes, start=1):
+                    ProjectAsset.objects.create(
+                        project=project,
+                        asset_type="AUDIO_PART",
+                        index=idx,
+                        text_chunk=sc_text,
+                        duration_sec=estimate_scene_duration(sc_text),
+                    )
+                user.state = "IDLE"
+                user.save(update_fields=["state", "updated_at"])
+                show_project_step(user, project)
 
         case ["proj", pid, "upload_hero"]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
                 user.state = f"WAIT_PHOTO:{project.id}"
                 user.save(update_fields=["state", "updated_at"])
                 tg_post("sendMessage", {"chat_id": chat_id, "text": "📤 Отправьте фотографию портрета в этот чат:"})
-
-        case ["proj", pid, "pick_hero", hid]:
-            if (
-                (project := GeneratedVideo.objects.filter(id=int(pid), user=user).first()) and
-                (hero := HeroPhoto.objects.filter(id=int(hid)).first())
-            ):
-                    project.photo = hero
-                    project.assets.filter(asset_type__in=["VIDEO_PART", "FINAL_VIDEO"]).delete()
-                    project.current_step = "4_ART"
-                    project.save(update_fields=["photo", "current_step", "updated_at"])
-                    show_project_step(user, project)
 
         case ["proj", pid, "make_art", style_key]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
@@ -679,11 +588,9 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 except Exception as e:
                     tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка стилизации:\n{e}"})
 
-
         case ["proj", pid, "render"]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
                 _run_project_render(user.id, project.id)
-
 
 def handle_inline_query(inline_query_id: str, tg_from: dict, query: str):
     heroes = HeroPhoto.objects.order_by("-id")[:25]
@@ -703,5 +610,3 @@ def handle_inline_query(inline_query_id: str, tg_from: dict, query: str):
             },
         })
     tg_post("answerInlineQuery", {"inline_query_id": inline_query_id, "results": results, "cache_time": 5})
-
-

@@ -10,70 +10,22 @@ from io import BytesIO
 
 import requests
 from django.conf import settings
-from django.core.files.base import ContentFile
 from PIL import Image
 
 from shorts.models import ProjectAsset
 
 PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
-TTS_MODEL = "elevenlabs/eleven-v4"
 VIDEO_MODEL = "bytedance/seedance-2.0-mini"
 
 MAX_CHUNK_CHARS = 135
 MAX_CHUNKS = 3
-MAX_TOTAL_CHARS = MAX_CHUNK_CHARS * MAX_CHUNKS  # ~405 символов (3 сцены по 8–12 сек)
 
 AMAZON_HOST = "https://amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
 
 POETRY_HOST = "https://poetrydb.org"
 POETRY_RANDOM_PATH = "/random/5/title,author,lines,linecount"
-
-FALLBACK_EXCERPTS = [
-    {
-        "author": "Edgar Allan Poe",
-        "book_title": "A Dream Within a Dream",
-        "publisher": "Public Domain / Classic Poetry",
-        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Edgar+Allan+Poe+Poems",
-        "text_en": (
-            "Take this kiss upon the brow! And, in parting from you now, "
-            "Thus much let me avow: You are not wrong, who deem That my days have been a dream; "
-            "Yet if hope has flown away In a night, or in a day, In a vision, or in none, Is it therefore the less gone?"
-        ),
-    },
-    {
-        "author": "Emily Dickinson",
-        "book_title": "Hope is the thing with feathers",
-        "publisher": "Public Domain / Classic Poetry",
-        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Emily+Dickinson+Poems",
-        "text_en": (
-            "Hope is the thing with feathers that perches in the soul, "
-            "and sings the tune without the words, and never stops at all. "
-            "And sweetest in the gale is heard; and sore must be the storm that could abash the little bird."
-        ),
-    },
-    {
-        "author": "Robert Frost",
-        "book_title": "Stopping by Woods on a Snowy Evening",
-        "publisher": "Henry Holt and Company",
-        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Robert+Frost+Poetry",
-        "text_en": (
-            "The woods are lovely, dark and deep, But I have promises to keep, "
-            "And miles to go before I sleep, And miles to go before I sleep."
-        ),
-    },
-    {
-        "author": "F. Scott Fitzgerald",
-        "book_title": "The Great Gatsby",
-        "publisher": "Charles Scribner's Sons",
-        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}The+Great+Gatsby+Fitzgerald",
-        "text_en": (
-            "So we beat on, boats against the current, borne back ceaselessly into the past. "
-            "And in that quiet moment under the pale evening lights, everything felt fragile and infinitely alive."
-        ),
-    },
-]
 
 ART_STYLE_PRESETS = {
     "original": {
@@ -113,42 +65,32 @@ ART_STYLE_PRESETS = {
     },
 }
 
-def stylize_photo_to_3d(image_path: str, style_key: str = "original") -> bytes:
-    """Превращает портрет в стилизованный арт выбранного стиля (проходит анти-дипфейк фильтр, JPEG ~150 КБ)."""
-    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
-        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
-
-    preset = ART_STYLE_PRESETS.get(style_key, ART_STYLE_PRESETS["original"])
-    prompt = (
-        f"Semi-realistic stylized digital illustration portrait of this person, "
-        f"mature facial proportions, painterly brushwork texture, detailed expressive eyes and hair, "
-        f"{preset['prompt']}, vertical 9:16 portrait, clearly artistic digital illustration, not a photograph"
-    )
-
-    with open(image_path, "rb") as img_file:
-        resp = requests.post(
-            f"{PROXYAPI_BASE_URL}images/edits",
-            headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
-            files={"image": ("portrait.jpg", img_file, "image/jpeg")},
-            data={
-                "model": "openai/gpt-image-2.6-flare",
-                "prompt": prompt,
-                "size": "1024x1536",
-            },
-            timeout=120,
-        )
-
-    if resp.status_code != 200:
-        raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
-
-    data = resp.json()
-    item = data["data"][0]
-    if item.get("b64_json"):
-        return _compress_to_jpeg(base64.b64decode(item["b64_json"]))
-    if item.get("url"):
-        return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
-    raise RuntimeError(f"Unexpected image response format: {data}")
-
+FALLBACK_EXCERPTS = [
+    {
+        "author": "Edgar Allan Poe",
+        "book_title": "A Dream Within a Dream",
+        "publisher": "Public Domain / Classic Poetry",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}Edgar+Allan+Poe+Poems",
+        "text_en": (
+            "Have you ever read Edgar Allan Poe? Listen to these lines. | "
+            "Take this kiss upon the brow! And, in parting from you now, Thus much let me avow: "
+            "You are not wrong, who deem That my days have been a dream. | "
+            "You can buy this writer's books via the link in the description."
+        ),
+    },
+    {
+        "author": "F. Scott Fitzgerald",
+        "book_title": "The Great Gatsby",
+        "publisher": "Charles Scribner's Sons",
+        "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}The+Great+Gatsby+Fitzgerald",
+        "text_en": (
+            "Listen to one of the most iconic lines in modern literature. | "
+            "So we beat on, boats against the current, borne back ceaselessly into the past, "
+            "under the pale evening lights where everything felt infinitely alive. | "
+            "You can find this classic novel via the link in the description."
+        ),
+    },
+]
 
 def _fmt_srt_time(seconds: float) -> str:
     hrs = int(seconds // 3600)
@@ -156,7 +98,6 @@ def _fmt_srt_time(seconds: float) -> str:
     secs = int(seconds % 60)
     ms = int((seconds - int(seconds)) * 1000)
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
-
 
 def _build_srt(text: str, duration: float, srt_out: str):
     words = re.findall(r"\S+", text)
@@ -169,7 +110,6 @@ def _build_srt(text: str, duration: float, srt_out: str):
         lines.append(f"{idx}\n{_fmt_srt_time((idx - 1) * step)} --> {_fmt_srt_time(idx * step)}\n{chunk}\n")
     with open(srt_out, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-
 
 def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt_out: str):
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
@@ -214,6 +154,11 @@ def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt
 
     _build_srt(fallback_text, duration, srt_out)
 
+def estimate_scene_duration(text: str) -> int:
+    """Оценивает длительность сцены в секундах (6..12 с) с запасом 1.5 сек, чтобы речь не обрезалась."""
+    words = len(re.findall(r"\S+", text))
+    est = math.ceil(words / 2.2 + 1.5)
+    return min(12, max(6, int(est)))
 
 def split_script_to_scenes(raw_text: str) -> list[str]:
     """Разбивает текст на 1–3 сцены: вручную по '|' или '//' или по смыслу через LLM."""
@@ -239,7 +184,7 @@ def split_script_to_scenes(raw_text: str) -> list[str]:
                             "content": (
                                 "You are a short-form video script editor. Split the English text into 3 logical scenes "
                                 "(Scene 1: Intro/Hook, Scene 2: Main emotional excerpt, Scene 3: Closing/Call-to-action). "
-                                f"Each scene MUST be strictly under {MAX_CHUNK_CHARS} characters (so each takes 6-12 seconds of speech). "
+                                f"Each scene MUST be strictly under {MAX_CHUNK_CHARS} characters (so each takes 7-11 seconds of speech). "
                                 "If the input text is too long, condense the middle while keeping the opening hook and the exact closing CTA. "
                                 "Separate the 3 scenes ONLY with the pipe symbol '|'. Return nothing else."
                             ),
@@ -253,19 +198,17 @@ def split_script_to_scenes(raw_text: str) -> list[str]:
             if resp.status_code == 200:
                 ai_out = resp.json()["choices"][0]["message"]["content"].strip()
                 parts = [re.sub(r"\s+", " ", p).strip() for p in ai_out.split("|") if p.strip()]
-                if 1 <= len(parts) <= MAX_CHUNKS and all(len(p) <= MAX_CHUNK_CHARS + 20 for p in parts):
+                if 1 <= len(parts) <= MAX_CHUNKS and all(len(p) <= MAX_CHUNK_CHARS + 25 for p in parts):
                     return parts
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
-    # Резервное деление на 3 равные части по пробелам/знакам препинания
     if len(clean) <= MAX_CHUNK_CHARS:
         return [clean]
     words = clean.split()
     n = min(MAX_CHUNKS, max(2, math.ceil(len(clean) / MAX_CHUNK_CHARS)))
     per_part = math.ceil(len(words) / n)
     return [" ".join(words[i:i + per_part]) for i in range(0, len(words), per_part)][:MAX_CHUNKS]
-
 
 def _get_media_duration(file_path: str) -> float:
     out = subprocess.check_output([
@@ -274,53 +217,6 @@ def _get_media_duration(file_path: str) -> float:
     ]).decode().strip()
     return float(out)
 
-
-def generate_padded_tts(text: str, out_mp3_path: str, voice_id: str = "sarah") -> int:
-    """Генерирует MP3 через ElevenLabs и дополняет тишиной (apad) ровно до целой секунды (5..15с)."""
-    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
-        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
-
-    with tempfile.NamedTemporaryFile(suffix="_raw.mp3", delete=False) as f_raw:
-        raw_mp3 = f_raw.name
-
-    try:
-        resp = requests.post(
-            f"{PROXYAPI_BASE_URL}audio/speech",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {PROXYAPI_KEY}",
-            },
-            json={
-                "model": TTS_MODEL,
-                "voice": voice_id,
-                "input": text,
-            },
-            timeout=60,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"ProxyAPI TTS error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
-
-        with open(raw_mp3, "wb") as f:
-            f.write(resp.content)
-
-        raw_dur = _get_media_duration(raw_mp3)
-        target_sec = min(15, max(5, math.ceil(raw_dur)))
-
-        res = subprocess.run([
-            "ffmpeg", "-y", "-i", raw_mp3,
-            "-af", "apad", "-t", str(target_sec),
-            "-c:a", "libmp3lame", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-            out_mp3_path,
-        ], capture_output=True, text=True, check=False, timeout=60)
-        if res.returncode != 0:
-            raise RuntimeError(f"FFmpeg apad error: {res.stderr[-250:]}")
-
-        return target_sec
-    finally:
-        if os.path.exists(raw_mp3):
-            os.remove(raw_mp3)
-
-
 def _compress_to_jpeg(raw_bytes: bytes, max_size: tuple[int, int] = (720, 1280)) -> bytes:
     img = Image.open(BytesIO(raw_bytes)).convert("RGB")
     img.thumbnail(max_size, Image.Resampling.LANCZOS)
@@ -328,11 +224,45 @@ def _compress_to_jpeg(raw_bytes: bytes, max_size: tuple[int, int] = (720, 1280))
     img.save(buf, format="JPEG", quality=88, optimize=True)
     return buf.getvalue()
 
+def stylize_photo_to_3d(image_path: str, style_key: str = "original") -> bytes:
+    if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
+        raise RuntimeError("Не заданы LLM_API_KEY или LLM_BASE_URL")
+
+    preset = ART_STYLE_PRESETS.get(style_key, ART_STYLE_PRESETS["original"])
+    prompt = (
+        f"Semi-realistic stylized digital illustration portrait of this person, "
+        f"mature facial proportions, painterly brushwork texture, detailed expressive eyes and hair, "
+        f"{preset['prompt']}, vertical 9:16 portrait, clearly artistic digital illustration, not a photograph"
+    )
+
+    with open(image_path, "rb") as img_file:
+        resp = requests.post(
+            f"{PROXYAPI_BASE_URL}images/edits",
+            headers={"Authorization": f"Bearer {PROXYAPI_KEY}"},
+            files={"image": ("portrait.jpg", img_file, "image/jpeg")},
+            data={
+                "model": "openai/gpt-image-2.6-flare",
+                "prompt": prompt,
+                "size": "1024x1536",
+            },
+            timeout=120,
+        )
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"ProxyAPI Image error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
+
+    data = resp.json()
+    item = data["data"][0]
+    if item.get("b64_json"):
+        return _compress_to_jpeg(base64.b64decode(item["b64_json"]))
+    if item.get("url"):
+        return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
+    raise RuntimeError(f"Unexpected image response format: {data}")
 
 def _generate_seedance_video(
     vid_asset: ProjectAsset,
     image_url: str,
-    audio_url: str,
+    spoken_text: str,
     duration_sec: int,
     raw_video_out: str,
     seg_index: int = 1,
@@ -347,23 +277,27 @@ def _generate_seedance_video(
     }
 
     if not vid_asset.polling_url:
+        clean_speech = spoken_text.replace('"', "'").strip()
         if total_chunks > 1 and seg_index == 1:
             scene_prompt = (
-                "Medium portrait of the woman from the reference image speaking emotionally "
-                "and naturally in sync with the audio track throughout the entire video, "
-                "expressive gaze, soft warm studio lighting, shallow depth of field, warm bokeh background, no background music"
+                "Medium portrait of the woman from the reference image looking at the camera, "
+                "speaking in a warm, friendly, natural young female voice with a clear neutral American accent, "
+                f'saying: "{clean_speech}". Natural lip sync, expressive gaze, '
+                "preserving the exact lighting and color palette of the reference image, no background music"
             )
         elif total_chunks > 1 and seg_index == 2:
             scene_prompt = (
                 "Slight side angle medium close-up of the same woman from the reference image, "
-                "continuing her emotional storytelling in sync with the audio track throughout the entire video, "
-                "deep thoughtful expression, soft warm studio lighting, blurred bokeh lights, no background music"
+                "speaking in a soft, soulful, poetic young female voice with deep emotional nuance and a clear neutral American accent, "
+                f'reading aloud: "{clean_speech}". Natural lip sync, expressive eyes, '
+                "preserving the exact lighting and color palette of the reference image, no background music"
             )
         else:
             scene_prompt = (
                 "Closer cinematic portrait of the same woman from the reference image looking directly at the camera, "
-                "speaking warmly and persuasively in sync with the audio track throughout the entire video, "
-                "soft warm studio lighting, shallow depth of field, warm bokeh background, no background music"
+                "speaking in a warm, sincere, engaging young female voice with a clear neutral American accent, "
+                f'saying: "{clean_speech}". Natural lip sync, subtle warm smile at the end, '
+                "preserving the exact lighting and color palette of the reference image, no background music"
             )
 
         payload = {
@@ -374,7 +308,6 @@ def _generate_seedance_video(
             "duration": duration_sec,
             "input_references": [
                 {"type": "image_url", "image_url": {"url": image_url}},
-                {"type": "audio_url", "audio_url": {"url": audio_url}},
             ],
         }
 
@@ -419,35 +352,33 @@ def _generate_seedance_video(
 
     with open(raw_video_out, "wb") as f:
         f.write(content_resp.content)
-
-
 def render_project_video(
     project,
     upload_segment_cb,
     download_asset_cb,
     site_base_url: str | None = None,
 ) -> str:
-    """Рендерит сцены с выровненным аудио, накладывает эталонный звук ElevenLabs и Whisper-титры."""
     base_url = (site_base_url or getattr(settings, "SITE_BASE_URL", "https://oschenker.ru")).rstrip("/")
-    audio_parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
-    if not audio_parts:
-        raise RuntimeError("В проекте нет озвученных сцен.")
+    script_parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
+    if not script_parts:
+        raise RuntimeError("В проекте нет сцен сценария.")
 
-    total_chunks = len(audio_parts)
-    full_text_en = " ".join(a.text_chunk for a in audio_parts)
+    total_chunks = len(script_parts)
+    full_text_en = " ".join(a.text_chunk for a in script_parts)
     public_image_url = f"{base_url}{project.photo.image.url}"
 
     temp_files = []
     try:
         segment_videos = []
 
-        for audio_part in audio_parts:
-            idx = audio_part.index
+        for part in script_parts:
+            idx = part.index
+            dur_sec = part.duration_sec or estimate_scene_duration(part.text_chunk)
             vid_part, _ = ProjectAsset.objects.get_or_create(
                 project=project,
                 asset_type="VIDEO_PART",
                 index=idx,
-                defaults={"duration_sec": audio_part.duration_sec},
+                defaults={"text_chunk": part.text_chunk, "duration_sec": dur_sec},
             )
 
             with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
@@ -459,19 +390,6 @@ def render_project_video(
                 segment_videos.append(seg_sync_path)
                 continue
 
-            if not audio_part.local_file or not os.path.exists(audio_part.local_file.path):
-                if audio_part.tg_file_id:
-                    with tempfile.NamedTemporaryFile(suffix=f"_dl{idx}.mp3", delete=False) as f_dl:
-                        dl_mp3 = f_dl.name
-                    temp_files.append(dl_mp3)
-                    download_asset_cb(audio_part.tg_file_id, dl_mp3)
-                    with open(dl_mp3, "rb") as f:
-                        audio_part.local_file.save(f"proj_{project.pk}_a{idx}.mp3", ContentFile(f.read()), save=True)
-                else:
-                    raise RuntimeError(f"Отсутствует файл озвучки для части {idx}")
-
-            public_seg_audio_url = f"{base_url}{audio_part.local_file.url}"
-
             with tempfile.NamedTemporaryFile(suffix=f"_raw{idx}.mp4", delete=False) as f_raw:
                 seg_raw_path = f_raw.name
             temp_files.append(seg_raw_path)
@@ -479,22 +397,19 @@ def render_project_video(
             _generate_seedance_video(
                 vid_asset=vid_part,
                 image_url=public_image_url,
-                audio_url=public_seg_audio_url,
-                duration_sec=audio_part.duration_sec,
+                spoken_text=part.text_chunk,
+                duration_sec=dur_sec,
                 raw_video_out=seg_raw_path,
                 seg_index=idx,
                 total_chunks=total_chunks,
             )
 
-            # Берём видеоряд от Seedance (0:v:0) и эталонную озвучку ElevenLabs (1:a:0)
             res_seg = subprocess.run([
                 "ffmpeg", "-y", "-threads", "1",
-                "-i", seg_raw_path, "-i", audio_part.local_file.path,
+                "-i", seg_raw_path,
                 "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
-                "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                 "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                "-shortest",
                 seg_sync_path,
             ], capture_output=True, text=True, check=False, timeout=120)
             if res_seg.returncode != 0:
@@ -504,7 +419,6 @@ def render_project_video(
             vid_part.save(update_fields=["tg_file_id"])
             segment_videos.append(seg_sync_path)
 
-        # Склейка всех сцен (1..3) и наложение Whisper-субтитров внизу экрана
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f_merged:
             merged_video_path = f_merged.name
         with tempfile.NamedTemporaryFile(suffix=".srt", delete=False) as f_srt:
@@ -557,7 +471,6 @@ def render_project_video(
             if os.path.exists(p):
                 os.remove(p)
 
-
 def get_random_emotional_excerpt() -> dict:
     try:
         r = requests.get(f"{POETRY_HOST}{POETRY_RANDOM_PATH}", timeout=4)
@@ -565,7 +478,7 @@ def get_random_emotional_excerpt() -> dict:
             candidates = [p for p in r.json() if 4 <= int(p.get("linecount", 0)) <= 20]
             poem = random.choice(candidates or r.json())
             lines = [ln.strip() for ln in poem.get("lines", []) if ln.strip()]
-            excerpt = " ".join(" ".join(lines[:6]).split()[:50])
+            excerpt = " ".join(" ".join(lines[:6]).split()[:45])
             author = poem.get("author", "Classic Poet")
             title = poem.get("title", "Selected Poems")
             q_str = requests.utils.quote(f"{title} {author}")
@@ -574,11 +487,9 @@ def get_random_emotional_excerpt() -> dict:
                 "book_title": title,
                 "publisher": "Public Domain / Classic Poetry",
                 "amazon_url": f"{AMAZON_HOST}{AMAZON_SEARCH_PATH}{q_str}",
-                "text_en": excerpt,
+                "text_en": f"Listen to these lines by {author}. | {excerpt} | Find more poems via the link in the description.",
             }
     except Exception:
         pass
 
     return random.choice(FALLBACK_EXCERPTS)
-
-
