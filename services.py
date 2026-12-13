@@ -175,10 +175,10 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
 
     # Для художественных сцен в середине (1 < scene_idx < total_scenes) даём более размеренный темп
     if total_scenes > 2 and 1 < scene_idx < total_scenes:
-        sec_per_word = 0.45
-        pause_sec = text.count(",") * 0.22 + len(re.findall(r"[.!?…—]+", text)) * 0.40
+        sec_per_word = 0.55
+        pause_sec = text.count(",") * 0.30 + len(re.findall(r"[.!?…—]+", text)) * 0.45
         est = round(len(words) * sec_per_word + pause_sec)
-        return min(13, max(7, int(est)))
+        return min(13, max(10, int(est)))
 
     # Для разговорного интро (1) и призыва (last) — плотный естественный ритм без пустых хвостов
     sec_per_word = 0.34
