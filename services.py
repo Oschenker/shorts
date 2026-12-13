@@ -155,10 +155,8 @@ def _build_srt_whisper(media_path: str, fallback_text: str, duration: float, srt
     _build_srt(fallback_text, duration, srt_out)
 
 def estimate_scene_duration(text: str) -> int:
-    """Оценивает длительность сцены в секундах (6..12 с) с запасом 1.5 сек, чтобы речь не обрезалась."""
     words = len(re.findall(r"\S+", text))
-    est = math.ceil(words / 2.2 + 1.5)
-    return min(12, max(6, int(est)))
+    return min(12, max(5, round(words / 2.6)))
 
 def split_script_to_scenes(raw_text: str) -> list[str]:
     """Разбивает текст на 1–3 сцены: вручную по '|' или '//' или по смыслу через LLM."""
@@ -282,23 +280,27 @@ def _generate_seedance_video(
             scene_prompt = (
                 "Medium portrait of the woman from the reference image looking at the camera, "
                 "speaking in a warm, friendly, natural young female voice with a clear neutral American accent, "
-                f'saying: "{clean_speech}". Natural lip sync, expressive gaze, '
+                f'saying the exact script once without repeating any words: "{clean_speech}". '
+                "Smooth natural pacing without awkward pauses, natural lip sync, expressive gaze, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
         elif total_chunks > 1 and seg_index == 2:
             scene_prompt = (
                 "Slight side angle medium close-up of the same woman from the reference image, "
-                "speaking in a soft, soulful, poetic young female voice with deep emotional nuance and a clear neutral American accent, "
-                f'reading aloud: "{clean_speech}". Natural lip sync, expressive eyes, '
+                "speaking in a soft, soulful, melancholic young female voice with deep emotional nuance and a clear neutral American accent, "
+                f'reading aloud the exact lines once without repeating any words: "{clean_speech}". '
+                "Natural lip sync, serious and wistful facial expression throughout, strictly no smiling at all, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
         else:
             scene_prompt = (
                 "Closer cinematic portrait of the same woman from the reference image looking directly at the camera, "
                 "speaking in a warm, sincere, engaging young female voice with a clear neutral American accent, "
-                f'saying: "{clean_speech}". Natural lip sync, subtle warm smile at the end, '
+                f'saying the exact script once without repeating any words: "{clean_speech}". '
+                "Natural lip sync, subtle warm smile at the end, "
                 "preserving the exact lighting and color palette of the reference image, no background music"
             )
+
 
         payload = {
             "model": VIDEO_MODEL,
