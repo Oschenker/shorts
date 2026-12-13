@@ -19,8 +19,8 @@ PROXYAPI_KEY = os.environ.get("LLM_API_KEY", "")
 PROXYAPI_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 VIDEO_MODEL = "bytedance/seedance-2.0-mini"
 
-MAX_CHUNK_CHARS = 135
-MAX_CHUNKS = 3
+MAX_CHUNK_CHARS = 115
+MAX_CHUNKS = 4
 
 AMAZON_HOST = "https://amazon.com"
 AMAZON_SEARCH_PATH = "/s?k="
@@ -179,7 +179,7 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     return min(12, max(5, int(est)))
 
 
-def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
+def     split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
     """
     Разбивает текст на 1–3 сцены и возвращает список (text_chunk, duration_sec):
     - При наличии '|' или '//' делит строго по разделителям пользователя.
@@ -206,9 +206,9 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
                         {
                             "role": "system",
                             "content": (
-                                "You are a video timing director. Split the given English text into 1 to 3 logical spoken scenes "
-                                "(1: Intro/Hook, 2: Main excerpt, 3: Closing/CTA). "
-                                "CRITICAL RULE: Do NOT change, add, delete, or paraphrase ANY words or punctuation from the user's text. "
+                                "You are a video timing director. Split the given English text into 2 to 4 logical spoken scenes. "
+                                "Each scene MUST be under 15 words (max 115 characters) so the actor can speak slowly with natural pauses within 7-11 seconds. "
+                                "CRITICAL RULE: Do NOT change, add, delete, or paraphrase ANY words or punctuation from the user's text."
                                 "Keep the exact wording verbatim. "
                                 "For each scene, estimate the exact spoken duration in integer seconds (between 5 and 12): "
                                 "fast/casual speech ~2.6 words/sec, dramatic/poetic lines with pauses ~1.9 words/sec, plus 0.5s buffer. "
