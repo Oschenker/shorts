@@ -109,11 +109,15 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 "reply_markup": kb,
             })
         else:
-            total_sec = sum(a.duration_sec or estimate_scene_duration(a.text_chunk) for a in parts)
-            scenes_txt = "\n\n".join(
-                f"<b>Сцена {a.index}</b> (~{a.duration_sec or estimate_scene_duration(a.text_chunk)}с):\n<i>«{a.text_chunk}»</i>"
+            total_sec = sum(
+                a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))
                 for a in parts
             )
+            scenes_txt = "\n\n".join(
+                f"<b>Сцена {a.index}</b> (~{a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))}с):\n<i>«{a.text_chunk}»</i>"
+                for a in parts
+            )
+
             kb = {
                 "inline_keyboard": [
                     [{"text": "✅ Утвердить сценарий и выбрать героя ➡️", "callback_data": f"proj:{pid}:goto:3_HERO"}],
@@ -184,9 +188,12 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
     elif step == "5_VIDEO":
         h = project.photo
         parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
-        total_sec = sum(a.duration_sec or estimate_scene_duration(a.text_chunk) for a in parts)
+        total_sec = sum(
+            a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))
+            for a in parts
+        )
         scenes_preview = "\n".join(
-            f"• <b>Сцена {a.index} (~{a.duration_sec or estimate_scene_duration(a.text_chunk)}с):</b> <i>{a.text_chunk}</i>"
+            f"• <b>Сцена {a.index} (~{a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))}с):</b> <i>{a.text_chunk}</i>"
             for a in parts
         )
 
