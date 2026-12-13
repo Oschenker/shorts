@@ -93,6 +93,12 @@ FALLBACK_EXCERPTS = [
     },
 ]
 
+COLOR_LOCK_RULE = (
+    "Strictly lock and preserve the exact color grading, saturation, contrast, and lighting temperature "
+    "of the reference image across every frame; do not shift colors, do not add sepia or warm tint"
+)
+
+
 def _fmt_srt_time(seconds: float) -> str:
     hrs = int(seconds // 3600)
     mins = int((seconds % 3600) // 60)
@@ -167,13 +173,15 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     if not words:
         return 5
 
-    if total_scenes >= 3 and scene_idx == 2:
-        sec_per_word = 0.42
-        pause_sec = text.count(",") * 0.20 + len(re.findall(r"[.!?…—]+", text)) * 0.35
+    # Для художественных сцен в середине (1 < scene_idx < total_scenes) даём более размеренный темп
+    if total_scenes > 2 and 1 < scene_idx < total_scenes:
+        sec_per_word = 0.45
+        pause_sec = text.count(",") * 0.22 + len(re.findall(r"[.!?…—]+", text)) * 0.40
         est = round(len(words) * sec_per_word + pause_sec)
-        return min(12, max(6, int(est)))
+        return min(13, max(7, int(est)))
 
-    sec_per_word = 0.33
+    # Для разговорного интро (1) и призыва (last) — плотный естественный ритм без пустых хвостов
+    sec_per_word = 0.34
     pause_sec = text.count(",") * 0.12 + len(re.findall(r"[.!?…—]+", text)) * 0.20
     est = round(len(words) * sec_per_word + pause_sec)
     return min(12, max(5, int(est)))
@@ -183,7 +191,10 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
     text = raw_text.strip()
     if "|" in text or "//" in text:
         parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
-        return [(p, estimate_scene_duration(p, i + 1, len(parts))) for i, p in enumerate(parts)]
+        return [
+            (p, estimate_scene_duration(p, scene_idx=i, total_scenes=len(parts)))
+            for i, p in enumerate(parts, start=1)
+        ]
 
     clean = " ".join(text.split())
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
@@ -200,15 +211,14 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
                         {
                             "role": "system",
                             "content": (
-                                "Group the given English text by MEANING into coherent spoken scenes, where EACH scene is 7 to 12 seconds long (around 13 to 22 words).\n"
+                                "Group the given English text by MEANING into coherent spoken scenes, "
+                                "where EACH scene has around 13 to 22 words.\n"
                                 "CRITICAL RULES:\n"
                                 "1. NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
-                                "merge consecutive short sentences into one unified scene (e.g. greeting + question + lead-in = ONE scene of ~6-7s).\n"
+                                "merge consecutive short sentences into one unified scene (e.g. greeting + question + lead-in = ONE scene).\n"
                                 "2. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT delete, add, or change anything).\n"
-                                "3. Estimate realistic spoken duration in integer seconds (5..13): ~2.5 words/sec for conversational intro/outro, ~1.8 words/sec for poetic lines with commas/pauses.\n"
-                                "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 7}]}"
+                                "Return ONLY JSON: {\"scenes\": [\"scene 1 text\", \"scene 2 text\"]}"
                             ),
-
                         },
                         {"role": "user", "content": clean},
                     ],
@@ -220,19 +230,21 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
             if resp.status_code == 200:
                 data = json.loads(resp.json()["choices"][0]["message"]["content"])
                 raw_scenes = data.get("scenes") or []
-                result = []
-                for idx, item in enumerate(raw_scenes, start=1):
-                    sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
-                    if not sc_txt:
-                        continue
-                    dur = min(14, max(5, int(item.get("duration") or estimate_scene_duration(sc_txt, idx, len(raw_scenes)))))
-                    result.append((sc_txt, dur))
-                if result:
-                    return result
+                clean_texts = []
+                for item in raw_scenes:
+                    raw_str = item.get("text", "") if isinstance(item, dict) else str(item)
+                    sc_txt = re.sub(r"\s+", " ", raw_str).strip()
+                    if sc_txt:
+                        clean_texts.append(sc_txt)
+                if clean_texts:
+                    return [
+                        (txt, estimate_scene_duration(txt, scene_idx=i, total_scenes=len(clean_texts)))
+                        for i, txt in enumerate(clean_texts, start=1)
+                    ]
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
-    return [(clean, estimate_scene_duration(clean, 1, 1))]
+    return [(clean, estimate_scene_duration(clean, scene_idx=1, total_scenes=1))]
 
 
 def _get_media_duration(file_path: str) -> float:
