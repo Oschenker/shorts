@@ -19,10 +19,14 @@ from shorts.services import (
     stylize_photo_to_3d,
 )
 
-BOT_TOKEN = getattr(settings, "SHORTS_BOT_TOKEN", os.environ.get("SHORTS_BOT_TOKEN", ""))
+BOT_TOKEN = getattr(settings, "OSCHENKER_BOT_TOKEN", os.getenv("TG_BOT_TOKEN", ""))
 SITE_DOMAIN = getattr(settings, "SITE_BASE_URL", "https://oschenker.ru").rstrip("/")
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
 FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
+
+# API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+# FILE_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
+# BOT_TOKEN = getattr(settings, "SHORTS_BOT_TOKEN", os.environ.get("SHORTS_BOT_TOKEN", ""))
 
 SESSION = requests.Session()
 
