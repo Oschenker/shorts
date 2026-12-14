@@ -463,7 +463,7 @@ def _start_video_job(
     payload = {
         "model": model_id,
         "prompt": scene_prompt,
-        "resolution": "720p",
+        "resolution": "768p" if model_key == "heygen" else "720p",
         "aspect_ratio": "9:16",
         "duration": target_duration,
         "input_references": [
