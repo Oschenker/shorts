@@ -134,7 +134,7 @@ DIRECTOR_SYSTEM_RULES = (
     "   - 10-second scene: longer conversational block (~20-26 words) OR poetic/emotional lines with ellipses '...' and deep pauses (~12-16 words, leaving a brief natural pause at the end).\n"
     "3. For EACH scene, analyze its genre/intent and write a concise English 'direction' (15-25 words) describing camera framing, vocal tone, and exact facial expression:\n"
     "   - Greeting / Congratulations / Call-to-action -> warm, friendly voice, engaging gaze, natural warm smile.\n"
-    "   - Poetry / Melancholic / Dramatic prose -> slight close-up or three-quarter angle, brief 0.6s thoughtful breath before speaking, soft soulful voice, inspired/wistful serious expression, strictly NO smiling.\n"
+    "   - Poetry / Melancholic / Dramatic prose -> slight close-up, begins with a soft audible breath, speaks with natural human cadence, varied pitch, and intimate conversational warmth (like sharing a personal memory, NOT robotic reciting), inspired serious expression, strictly NO smiling.\n"
     "   - Dry facts / News / Business info -> steady medium shot, calm confident neutral voice, serious composed facial expression, NO smiling.\n"
     "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 10, \"direction\": \"...\"}]}"
 )
