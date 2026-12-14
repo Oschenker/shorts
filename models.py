@@ -94,6 +94,7 @@ class ProjectAsset(models.Model):
     asset_type = models.CharField("Тип актива", max_length=20, choices=ASSET_TYPES)
     index = models.PositiveSmallIntegerField("Номер части (1..3 или 0)", default=0)
     text_chunk = models.TextField("Текст сегмента", blank=True)
+    direction = models.TextField("Режиссура / эмоция сцены", blank=True, default="")
     duration_sec = models.PositiveSmallIntegerField("Длительность (сек)", default=0)
     local_file = models.FileField("Транзитный файл на диске", upload_to="reels/assets/", blank=True)
     external_job_id = models.CharField("ID задачи ProxyAPI", max_length=120, blank=True)

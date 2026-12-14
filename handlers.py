@@ -79,13 +79,14 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
         parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
         if not parts and project.book:
             scenes = split_script_to_scenes(project.book.text_en)
-            for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
+            for idx, (sc_text, dur_sec, sc_dir) in enumerate(scenes, start=1):
                 ProjectAsset.objects.create(
                     project=project,
                     asset_type="AUDIO_PART",
                     index=idx,
                     text_chunk=sc_text,
                     duration_sec=dur_sec,
+                    direction=sc_dir,
                 )
 
             parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
@@ -261,14 +262,16 @@ def _run_project_render(user_id: int, project_id: int, model_key: str = "seedanc
                     full_txt = project.book.text_en if project.book else " ".join(p.text_chunk for p in parts)
                     rebalanced = rebalance_scenes_for_kling(full_txt)
                     project.assets.all().delete()
-                    for idx, (sc_txt, dur) in enumerate(rebalanced, start=1):
+                    for idx, (sc_txt, dur, sc_dir) in enumerate(rebalanced, start=1):
                         ProjectAsset.objects.create(
                             project=project,
                             asset_type="AUDIO_PART",
                             index=idx,
                             text_chunk=sc_txt,
                             duration_sec=dur,
+                            direction=sc_dir,
                         )
+
                     tg_post("sendMessage", {
                         "chat_id": user.chat_id,
                         "text": f"✂️ Сценарий адаптирован под 5с/10с слоты Kling ({len(rebalanced)} сцены).",
@@ -443,14 +446,16 @@ def handle_text(message: dict, text: str):
         project.book = book
         project.title = f"Проект #{project.id} ({clean_text[:24]}...)"
         project.assets.all().delete()
-        for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
+        for idx, (sc_text, dur_sec, sc_dir) in enumerate(scenes, start=1):
             ProjectAsset.objects.create(
                 project=project,
                 asset_type="AUDIO_PART",
                 index=idx,
                 text_chunk=sc_text,
                 duration_sec=dur_sec,
+                direction=sc_dir,
             )
+
 
         user.state = "IDLE"
         user.save(update_fields=["state", "updated_at"])
@@ -559,14 +564,16 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.book = book
                 project.title = f"{book.author} — {book.book_title}"[:180]
                 project.assets.all().delete()
-                for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
+                for idx, (sc_text, dur_sec, sc_dir) in enumerate(scenes, start=1):
                     ProjectAsset.objects.create(
                         project=project,
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
                         duration_sec=dur_sec,
+                        direction=sc_dir,
                     )
+
 
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
@@ -588,14 +595,16 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 project.book = book
                 project.title = f"{item['author']} — {item['book_title']}"[:180]
                 project.assets.all().delete()
-                for idx, (sc_text, dur_sec) in enumerate(scenes, start=1):
+                for idx, (sc_text, dur_sec, sc_dir) in enumerate(scenes, start=1):
                     ProjectAsset.objects.create(
                         project=project,
                         asset_type="AUDIO_PART",
                         index=idx,
                         text_chunk=sc_text,
                         duration_sec=dur_sec,
+                        direction=sc_dir,
                     )
+
                 user.state = "IDLE"
                 user.save(update_fields=["state", "updated_at"])
                 show_project_step(user, project)

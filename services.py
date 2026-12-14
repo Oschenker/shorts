@@ -121,8 +121,23 @@ COLOR_LOCK_RULE = (
 )
 
 
-def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int]]:
-    """Перераспределяет текст по смыслу строго под 5-секундные (12–15 слов) или 10-секундные (18–26 слов) слоты Kling."""
+DEFAULT_SCENE_DIRECTION = (
+    "Medium portrait looking at the camera, warm natural voice, "
+    "natural lip sync, authentic facial expression matching the text"
+)
+
+DIRECTOR_SYSTEM_RULES = (
+    "CRITICAL RULES:\n"
+    "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT alter, add, or delete any words).\n"
+    "2. For EACH scene, analyze its genre/intent and write a concise English 'direction' (15-25 words) describing camera framing, vocal tone, and exact facial expression:\n"
+    "   - Greeting / Congratulations / Call-to-action -> warm, friendly voice, engaging gaze, natural warm smile.\n"
+    "   - Poetry / Melancholic / Dramatic prose -> slight close-up or three-quarter angle, brief 0.6s thoughtful breath before speaking, soft soulful voice, inspired/wistful serious expression, strictly NO smiling.\n"
+    "   - Dry facts / News / Business info -> steady medium shot, calm confident neutral voice, serious composed facial expression, NO smiling.\n"
+    "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"direction\": \"...\"}]}"
+)
+
+def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
+    """Перераспределяет текст строго под 5с (12–15 слов) или 10с (18–26 слов) слоты Kling с режиссурой эмоций."""
     clean = " ".join(full_text.split())
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
         try:
@@ -138,13 +153,11 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int]]:
                         {
                             "role": "system",
                             "content": (
-                                "You are a video editor adapting a script for a model that ONLY supports 5-second or 10-second clips.\n"
+                                "You are a video director adapting a script for a model that ONLY supports 5-second or 10-second clips.\n"
                                 "Split the given English text by MEANING into scenes where EACH scene fits EITHER:\n"
                                 "- a 5-second clip (12 to 15 words of conversational speech), OR\n"
                                 "- a 10-second clip (21 to 27 words of conversational speech, or 17 to 23 words of poetic lines with pauses).\n"
-                                "CRITICAL RULES:\n"
-                                "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT alter or delete any words).\n"
-                                "2. Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 10}]}"
+                                + DIRECTOR_SYSTEM_RULES
                             ),
                         },
                         {"role": "user", "content": clean},
@@ -161,15 +174,78 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int]]:
                     sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
                     if not sc_txt:
                         continue
-                    raw_d = int(item.get("duration") or 10)
-                    dur = 5 if raw_d <= 7 else 10
-                    res.append((sc_txt, dur))
+                    sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
+                    words_cnt = len(re.findall(r"\S+", sc_txt))
+                    dur = 5 if words_cnt <= 15 and "NO smiling" not in sc_dir else 10
+                    res.append((sc_txt, dur, sc_dir))
                 if res:
                     return res
         except Exception as err:
             print(f"[KLING REBALANCE FALLBACK] {err}", flush=True)
 
     return split_script_to_scenes(full_text)
+
+
+def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
+    text = raw_text.strip()
+    if "|" in text or "//" in text:
+        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
+        return [
+            (p, estimate_scene_duration(p, scene_idx=i, total_scenes=len(parts)), DEFAULT_SCENE_DIRECTION)
+            for i, p in enumerate(parts, start=1)
+        ]
+
+    clean = " ".join(text.split())
+    if PROXYAPI_KEY and PROXYAPI_BASE_URL:
+        try:
+            resp = requests.post(
+                f"{PROXYAPI_BASE_URL}chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {PROXYAPI_KEY}",
+                },
+                json={
+                    "model": "openai/gpt-4o-mini",
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a video director. Group the given English text by MEANING into coherent spoken scenes "
+                                "(each scene around 13 to 22 words).\n"
+                                "NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
+                                "merge consecutive short sentences into one unified scene.\n"
+                                + DIRECTOR_SYSTEM_RULES
+                            ),
+                        },
+                        {"role": "user", "content": clean},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.1,
+                },
+                timeout=30,
+            )
+            if resp.status_code == 200:
+                data = json.loads(resp.json()["choices"][0]["message"]["content"])
+                raw_scenes = data.get("scenes") or []
+                parsed = []
+                for item in raw_scenes:
+                    if isinstance(item, dict):
+                        sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
+                        sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
+                    else:
+                        sc_txt = re.sub(r"\s+", " ", str(item)).strip()
+                        sc_dir = DEFAULT_SCENE_DIRECTION
+                    if sc_txt:
+                        parsed.append((sc_txt, sc_dir))
+                if parsed:
+                    return [
+                        (txt, estimate_scene_duration(txt, scene_idx=i, total_scenes=len(parsed)), direction)
+                        for i, (txt, direction) in enumerate(parsed, start=1)
+                    ]
+        except Exception as err:
+            print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
+
+    return [(clean, estimate_scene_duration(clean, scene_idx=1, total_scenes=1), DEFAULT_SCENE_DIRECTION)]
 
 
 def _fmt_srt_time(seconds: float) -> str:
@@ -260,66 +336,6 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     return min(12, max(5, int(est)))
 
 
-def split_script_to_scenes(raw_text: str) -> list[tuple[str, int]]:
-    text = raw_text.strip()
-    if "|" in text or "//" in text:
-        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
-        return [
-            (p, estimate_scene_duration(p, scene_idx=i, total_scenes=len(parts)))
-            for i, p in enumerate(parts, start=1)
-        ]
-
-    clean = " ".join(text.split())
-    if PROXYAPI_KEY and PROXYAPI_BASE_URL:
-        try:
-            resp = requests.post(
-                f"{PROXYAPI_BASE_URL}chat/completions",
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {PROXYAPI_KEY}",
-                },
-                json={
-                    "model": "openai/gpt-4o-mini",
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "Group the given English text by MEANING into coherent spoken scenes, "
-                                "where EACH scene has around 13 to 22 words.\n"
-                                "CRITICAL RULES:\n"
-                                "1. NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
-                                "merge consecutive short sentences into one unified scene (e.g. greeting + question + lead-in = ONE scene).\n"
-                                "2. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT delete, add, or change anything).\n"
-                                "Return ONLY JSON: {\"scenes\": [\"scene 1 text\", \"scene 2 text\"]}"
-                            ),
-                        },
-                        {"role": "user", "content": clean},
-                    ],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.1,
-                },
-                timeout=30,
-            )
-            if resp.status_code == 200:
-                data = json.loads(resp.json()["choices"][0]["message"]["content"])
-                raw_scenes = data.get("scenes") or []
-                clean_texts = []
-                for item in raw_scenes:
-                    raw_str = item.get("text", "") if isinstance(item, dict) else str(item)
-                    sc_txt = re.sub(r"\s+", " ", raw_str).strip()
-                    if sc_txt:
-                        clean_texts.append(sc_txt)
-                if clean_texts:
-                    return [
-                        (txt, estimate_scene_duration(txt, scene_idx=i, total_scenes=len(clean_texts)))
-                        for i, txt in enumerate(clean_texts, start=1)
-                    ]
-        except Exception as err:
-            print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
-
-    return [(clean, estimate_scene_duration(clean, scene_idx=1, total_scenes=1))]
-
-
 def _get_media_duration(file_path: str) -> float:
     out = subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -369,22 +385,20 @@ def stylize_photo_to_3d(image_path: str, style_key: str = "original") -> bytes:
         return _compress_to_jpeg(requests.get(item["url"], timeout=60).content)
     raise RuntimeError(f"Unexpected image response format: {data}")
 
+
 def _start_video_job(
     vid_asset: ProjectAsset,
     image_url: str,
     spoken_text: str,
     duration_sec: int,
-    seg_index: int,
-    total_chunks: int,
+    direction: str,
     model_key: str,
     headers: dict,
 ):
-    """Отправляет задачу генерации в ProxyAPI (если ещё не запущена) и сохраняет polling_url."""
     if vid_asset.polling_url:
         return
 
-    preset = VIDEO_MODEL_PRESETS.get(model_key, VIDEO_MODEL_PRESETS["seedance25"])
-
+    preset = VIDEO_MODEL_PRESETS.get(model_key, VIDEO_MODEL_PRESETS["seedance20mini"])
     model_id = preset["model_id"]
     prefix = preset["style_prefix"]
 
@@ -393,36 +407,13 @@ def _start_video_job(
         target_duration = 5 if target_duration <= 7 else 10
 
     clean_speech = spoken_text.replace('"', "'").strip()
-    if total_chunks > 1 and seg_index == 1:
-        scene_prompt = (
-            f"{prefix} looking at the camera, "
-            "speaking in a warm, friendly, natural young female voice with a clear neutral American accent, "
-            f'saying the exact script once without repeating any words: "{clean_speech}". '
-            "Smooth natural pacing without awkward pauses, natural lip sync, expressive gaze, "
-            f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
-        )
-    elif total_chunks > 1 and seg_index < total_chunks:
-        angle = (
-            "Slight side angle medium close-up"
-            if seg_index % 2 == 0
-            else "Gentle three-quarter angle medium portrait"
-        )
-        scene_prompt = (
-            f"{angle}. {prefix}. "
-            "Starts with a brief 0.7-second thoughtful, emotional silent pause with a gentle breath before speaking, "
-            "then speaks in a soft, soulful, melancholic voice with deep emotional nuance and a clear neutral American accent, "
-            f'reading aloud the exact lines once without repeating any words: "{clean_speech}". '
-            "Natural lip sync, serious and wistful facial expression throughout, strictly no smiling at all, "
-            f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
-        )
-    else:
-        scene_prompt = (
-            f"Closer cinematic framing. {prefix} looking directly at the camera, "
-            "speaking in a warm, sincere, engaging young female voice with a clear neutral American accent, "
-            f'saying the exact script once without repeating any words: "{clean_speech}". '
-            "Natural lip sync, subtle warm smile at the end, "
-            f"crisp, clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
-        )
+    dir_text = direction.strip() or DEFAULT_SCENE_DIRECTION
+    scene_prompt = (
+        f"{prefix}. {dir_text}. "
+        f'Speaks the exact script once without repeating any words: "{clean_speech}". '
+        f"Natural lip sync, crisp clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
+    )
+
 
     payload = {
         "model": model_id,
@@ -512,11 +503,11 @@ def render_project_video(
                 image_url=public_image_url,
                 spoken_text=part.text_chunk,
                 duration_sec=dur_sec,
-                seg_index=idx,
-                total_chunks=total_chunks,
+                direction=part.direction,
                 model_key=model_key,
                 headers=headers,
             )
+
             pending[idx] = (vid_part, seg_raw_path)
 
         # 2. Единый цикл опроса всех запущенных задач в одном фоновом потоке
