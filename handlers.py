@@ -13,8 +13,10 @@ from django.utils import timezone
 from shorts.models import BookText, GeneratedVideo, HeroPhoto, ProjectAsset, TgUser
 from shorts.services import (
     ART_STYLE_PRESETS,
+    VIDEO_MODEL_PRESETS,
     estimate_scene_duration,
     get_random_emotional_excerpt,
+    rebalance_scenes_for_kling,
     render_project_video,
     split_script_to_scenes,
     stylize_photo_to_3d,
@@ -198,13 +200,18 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
             for a in parts
         )
 
+        model_btns = [
+            [{"text": cfg["label"], "callback_data": f"proj:{pid}:render:{m_key}"}]
+            for m_key, cfg in VIDEO_MODEL_PRESETS.items()
+        ]
         kb = {
             "inline_keyboard": [
-                [{"text": "🚀 Запустить рендер видео", "callback_data": f"proj:{pid}:render"}],
+                *model_btns,
                 [{"text": "⬅️ Назад к стилизации", "callback_data": f"proj:{pid}:goto:4_ART"}],
                 [{"text": "⬅️ В главное меню", "callback_data": "menu:main"}],
             ]
         }
+
         with open(h.image.path, "rb") as img_f:
             SESSION.post(
                 f"{API_BASE}/sendPhoto",
@@ -223,7 +230,7 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 timeout=30,
             )
 
-def _run_project_render(user_id: int, project_id: int):
+def _run_project_render(user_id: int, project_id: int, model_key: str = "seedance20mini"):
     final_video_path = None
     project = None
     try:
@@ -247,6 +254,26 @@ def _run_project_render(user_id: int, project_id: int):
                 return
 
             project = GeneratedVideo.objects.get(id=project_id, user=user)
+
+            if model_key == "kling":
+                parts = list(project.assets.filter(asset_type="AUDIO_PART").order_by("index"))
+                if any(p.duration_sec not in (5, 10) for p in parts):
+                    full_txt = project.book.text_en if project.book else " ".join(p.text_chunk for p in parts)
+                    rebalanced = rebalance_scenes_for_kling(full_txt)
+                    project.assets.all().delete()
+                    for idx, (sc_txt, dur) in enumerate(rebalanced, start=1):
+                        ProjectAsset.objects.create(
+                            project=project,
+                            asset_type="AUDIO_PART",
+                            index=idx,
+                            text_chunk=sc_txt,
+                            duration_sec=dur,
+                        )
+                    tg_post("sendMessage", {
+                        "chat_id": user.chat_id,
+                        "text": f"✂️ Сценарий адаптирован под 5с/10с слоты Kling ({len(rebalanced)} сцены).",
+                    })
+
             project.status = "PROCESSING"
             project.error_message = ""
             project.save(update_fields=["status", "error_message", "updated_at"])
@@ -280,6 +307,7 @@ def _run_project_render(user_id: int, project_id: int):
             upload_segment_cb=upload_segment_cb,
             download_asset_cb=download_asset_cb,
             site_base_url=SITE_DOMAIN,
+            model_key=model_key,
         )
 
         caption = f"✅ <b>Финальный ролик готов!</b> (Проект #{project.id})"
@@ -600,9 +628,9 @@ def handle_callback(cb_id: str, chat_id: int, tg_from: dict, data: str):
                 except Exception as e:
                     tg_post("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка стилизации:\n{e}"})
 
-        case ["proj", pid, "render"]:
+        case ["proj", pid, "render", model_key]:
             if project := GeneratedVideo.objects.filter(id=int(pid), user=user).first():
-                _run_project_render(user.id, project.id)
+                _run_project_render(user.id, project.id, model_key=model_key)
 
 def handle_inline_query(inline_query_id: str, tg_from: dict, query: str):
     heroes = HeroPhoto.objects.order_by("-id")[:25]
