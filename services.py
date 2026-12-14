@@ -189,15 +189,15 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
 
 def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
     text = raw_text.strip()
-    if "|" in text or "//" in text:
-        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
-        return [
-            (p, estimate_scene_duration(p, scene_idx=i, total_scenes=len(parts)), DEFAULT_SCENE_DIRECTION)
-            for i, p in enumerate(parts, start=1)
-        ]
-
+    has_manual_sep = "|" in text or "//" in text
     clean = " ".join(text.split())
+
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
+        sep_hint = (
+            "The user already placed '|' or '//' separators — keep those exact scene boundaries, "
+            if has_manual_sep
+            else "Group the given English text by MEANING into coherent spoken scenes (preferring 5s or 10s durations whenever natural by meaning). "
+        )
         try:
             resp = requests.post(
                 f"{PROXYAPI_BASE_URL}chat/completions",
@@ -211,8 +211,7 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
                         {
                             "role": "system",
                             "content": (
-                                "You are a video director. Group the given English text by MEANING into coherent spoken scenes "
-                                "(preferring 5s or 10s durations whenever natural by meaning).\n"
+                                f"You are a video director. {sep_hint}\n"
                                 "NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
                                 "merge consecutive short sentences into one unified scene.\n"
                                 + DIRECTOR_SYSTEM_RULES
@@ -233,18 +232,25 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
                     if isinstance(item, dict):
                         sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
                         sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
+                        dur = int(item.get("duration") or 10)
                     else:
                         sc_txt = re.sub(r"\s+", " ", str(item)).strip()
                         sc_dir = DEFAULT_SCENE_DIRECTION
+                        dur = 10
                     if not sc_txt:
                         continue
-                    dur = int(item.get("duration") or 10) if isinstance(item, dict) else 10
                     result.append((sc_txt, dur, sc_dir))
                 if result:
                     return result
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
+    if has_manual_sep:
+        parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\||//", text) if p.strip()]
+        return [
+            (p, estimate_scene_duration(p, scene_idx=i, total_scenes=len(parts)), DEFAULT_SCENE_DIRECTION)
+            for i, p in enumerate(parts, start=1)
+        ]
     return [(clean, estimate_scene_duration(clean, scene_idx=1, total_scenes=1), DEFAULT_SCENE_DIRECTION)]
 
 
