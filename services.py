@@ -521,16 +521,19 @@ def render_project_video(
             dur_sec = part.duration_sec or estimate_scene_duration(
                 part.text_chunk, scene_idx=idx, total_scenes=total_chunks
             )
+
             vid_part, _ = ProjectAsset.objects.get_or_create(
                 project=project,
                 asset_type="VIDEO_PART",
                 index=idx,
+                direction=model_key,
                 defaults={"text_chunk": part.text_chunk, "duration_sec": dur_sec},
             )
             if not vid_part.tg_file_id and not vid_part.polling_url:
                 vid_part.text_chunk = part.text_chunk
                 vid_part.duration_sec = dur_sec
                 vid_part.save(update_fields=["text_chunk", "duration_sec"])
+
 
             with tempfile.NamedTemporaryFile(suffix=f"_sync{idx}.mp4", delete=False) as f_sync:
                 seg_sync_path = f_sync.name
