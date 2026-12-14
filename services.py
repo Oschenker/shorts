@@ -129,15 +129,19 @@ DEFAULT_SCENE_DIRECTION = (
 DIRECTOR_SYSTEM_RULES = (
     "CRITICAL RULES:\n"
     "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT alter, add, or delete any words).\n"
-    "2. For EACH scene, analyze its genre/intent and write a concise English 'direction' (15-25 words) describing camera framing, vocal tone, and exact facial expression:\n"
+    "2. Prefer grouping scenes so that whenever natural by meaning, each scene fits a 5-second or 10-second slot (duration 5 or 10; allowed range 5..12):\n"
+    "   - Conversational greeting or call-to-action (~2.4 words/sec): 12-15 words = 5s; 21-26 words = 10s.\n"
+    "   - Poetic, emotional, or dramatic lines with ellipses/pauses (~1.5 words/sec + 0.6s breath): 13-16 words = 10s.\n"
+    "3. For EACH scene, analyze its genre/intent and write a concise English 'direction' (15-25 words) describing camera framing, vocal tone, and exact facial expression:\n"
     "   - Greeting / Congratulations / Call-to-action -> warm, friendly voice, engaging gaze, natural warm smile.\n"
     "   - Poetry / Melancholic / Dramatic prose -> slight close-up or three-quarter angle, brief 0.6s thoughtful breath before speaking, soft soulful voice, inspired/wistful serious expression, strictly NO smiling.\n"
     "   - Dry facts / News / Business info -> steady medium shot, calm confident neutral voice, serious composed facial expression, NO smiling.\n"
-    "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"direction\": \"...\"}]}"
+    "Return ONLY JSON: {\"scenes\": [{\"text\": \"...\", \"duration\": 10, \"direction\": \"...\"}]}"
 )
 
+
 def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
-    """Перераспределяет текст строго под 5с (12–15 слов) или 10с (18–26 слов) слоты Kling с режиссурой эмоций."""
+    """Перераспределяет текст строго под 5с или 10с слоты Kling с режиссурой эмоций."""
     clean = " ".join(full_text.split())
     if PROXYAPI_KEY and PROXYAPI_BASE_URL:
         try:
@@ -154,9 +158,7 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
                             "role": "system",
                             "content": (
                                 "You are a video director adapting a script for a model that ONLY supports 5-second or 10-second clips.\n"
-                                "Split the given English text by MEANING into scenes where EACH scene fits EITHER:\n"
-                                "- a 5-second clip (12 to 15 words of conversational speech), OR\n"
-                                "- a 10-second clip (21 to 27 words of conversational speech, or 17 to 23 words of poetic lines with pauses).\n"
+                                "Split the given English text by MEANING into scenes where EACH scene has duration strictly 5 or 10 seconds.\n"
                                 + DIRECTOR_SYSTEM_RULES
                             ),
                         },
@@ -175,8 +177,8 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
                     if not sc_txt:
                         continue
                     sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
-                    words_cnt = len(re.findall(r"\S+", sc_txt))
-                    dur = 5 if words_cnt <= 15 and "NO smiling" not in sc_dir else 10
+                    raw_d = int(item.get("duration") or 10)
+                    dur = 5 if raw_d <= 7 else 10
                     res.append((sc_txt, dur, sc_dir))
                 if res:
                     return res
@@ -211,7 +213,7 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
                             "role": "system",
                             "content": (
                                 "You are a video director. Group the given English text by MEANING into coherent spoken scenes "
-                                "(each scene around 13 to 22 words).\n"
+                                "(preferring 5s or 10s durations whenever natural by meaning).\n"
                                 "NEVER create tiny 1-sentence scenes shorter than 12 words (like 'Hi, I'm Mary.' alone) — "
                                 "merge consecutive short sentences into one unified scene.\n"
                                 + DIRECTOR_SYSTEM_RULES
@@ -227,21 +229,26 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
             if resp.status_code == 200:
                 data = json.loads(resp.json()["choices"][0]["message"]["content"])
                 raw_scenes = data.get("scenes") or []
-                parsed = []
-                for item in raw_scenes:
+                result = []
+                for idx, item in enumerate(raw_scenes, start=1):
                     if isinstance(item, dict):
                         sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
                         sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
+                        raw_d = item.get("duration")
                     else:
                         sc_txt = re.sub(r"\s+", " ", str(item)).strip()
                         sc_dir = DEFAULT_SCENE_DIRECTION
-                    if sc_txt:
-                        parsed.append((sc_txt, sc_dir))
-                if parsed:
-                    return [
-                        (txt, estimate_scene_duration(txt, scene_idx=i, total_scenes=len(parsed)), direction)
-                        for i, (txt, direction) in enumerate(parsed, start=1)
-                    ]
+                        raw_d = None
+                    if not sc_txt:
+                        continue
+                    dur = (
+                        min(12, max(5, int(raw_d)))
+                        if raw_d
+                        else estimate_scene_duration(sc_txt, scene_idx=idx, total_scenes=len(raw_scenes))
+                    )
+                    result.append((sc_txt, dur, sc_dir))
+                if result:
+                    return result
         except Exception as err:
             print(f"[LLM SPLIT FALLBACK] {err}", flush=True)
 
@@ -343,12 +350,24 @@ def _get_media_duration(file_path: str) -> float:
     ]).decode().strip()
     return float(out)
 
+
 def _compress_to_jpeg(raw_bytes: bytes, max_size: tuple[int, int] = (720, 1280)) -> bytes:
     img = Image.open(BytesIO(raw_bytes)).convert("RGB")
     img.thumbnail(max_size, Image.Resampling.LANCZOS)
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=88, optimize=True)
     return buf.getvalue()
+
+def _is_grayscale_image(image_path: str) -> bool:
+    try:
+        img = Image.open(image_path).convert("RGB").resize((64, 64))
+        r, g, b = img.split()
+        diff_rg = sum(abs(a - c) for a, c in zip(r.getdata(), g.getdata())) / 4096
+        diff_gb = sum(abs(a - c) for a, c in zip(g.getdata(), b.getdata())) / 4096
+        return (diff_rg + diff_gb) < 8.0
+    except Exception:
+        return False
+
 
 def stylize_photo_to_3d(image_path: str, style_key: str = "original") -> bytes:
     if not PROXYAPI_KEY or not PROXYAPI_BASE_URL:
@@ -394,6 +413,7 @@ def _start_video_job(
     direction: str,
     model_key: str,
     headers: dict,
+    is_grayscale: bool = False,
 ):
     if vid_asset.polling_url:
         return
@@ -408,12 +428,16 @@ def _start_video_job(
 
     clean_speech = spoken_text.replace('"', "'").strip()
     dir_text = direction.strip() or DEFAULT_SCENE_DIRECTION
+    color_rule = (
+        "STRICTLY MONOCHROME BLACK-AND-WHITE GRAYSCALE ONLY, ZERO COLOR, NO SEPIA, NO WARM TINT"
+        if is_grayscale
+        else COLOR_LOCK_RULE
+    )
     scene_prompt = (
         f"{prefix}. {dir_text}. "
         f'Speaks the exact script once without repeating any words: "{clean_speech}". '
-        f"Natural lip sync, crisp clear articulation, clean silence after the final word, {COLOR_LOCK_RULE}, no background music"
+        f"Natural lip sync, crisp clear articulation, clean silence after the final word, {color_rule}, no background music"
     )
-
 
     payload = {
         "model": model_id,
@@ -462,6 +486,8 @@ def render_project_video(
     total_chunks = len(script_parts)
     full_text_en = " ".join(a.text_chunk for a in script_parts)
     public_image_url = f"{base_url}{project.photo.image.url}"
+    is_gray = _is_grayscale_image(project.photo.image.path)
+    vf_base = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280" + (",hue=s=0" if is_gray else "")
 
     temp_files = []
     try:
@@ -506,6 +532,7 @@ def render_project_video(
                 direction=part.direction,
                 model_key=model_key,
                 headers=headers,
+                is_grayscale=is_gray,
             )
 
             pending[idx] = (vid_part, seg_raw_path)
@@ -558,7 +585,7 @@ def render_project_video(
                 if has_audio:
                     cmd = [
                         "ffmpeg", "-y", "-threads", "1", "-i", seg_raw_path,
-                        "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
+                        "-vf", vf_base,
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                         seg_sync_path,
@@ -567,12 +594,13 @@ def render_project_video(
                     cmd = [
                         "ffmpeg", "-y", "-threads", "1", "-i", seg_raw_path,
                         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-                        "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280",
+                        "-vf", vf_base,
                         "-map", "0:v:0", "-map", "1:a:0",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k", "-shortest",
                         seg_sync_path,
                     ]
+
                 res_seg = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
 
                 if res_seg.returncode != 0:
