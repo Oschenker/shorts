@@ -472,7 +472,7 @@ def _start_video_job(
     }
 
     resp = requests.post(f"{PROXYAPI_BASE_URL}videos", headers=headers, json=payload, timeout=120)
-    if resp.status_code not in (200, 201):
+    if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"ProxyAPI Video start error {resp.status_code} [{resp.url}]: {resp.text[:300]}")
 
     job = resp.json()
