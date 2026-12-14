@@ -117,8 +117,11 @@ def show_project_step(user: TgUser, project: GeneratedVideo):
                 a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))
                 for a in parts
             )
+
             scenes_txt = "\n\n".join(
-                f"<b>Сцена {a.index}</b> (~{a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))}с):\n<i>«{a.text_chunk}»</i>"
+                f"<b>Сцена {a.index}</b> (~{a.duration_sec or estimate_scene_duration(a.text_chunk, scene_idx=a.index, total_scenes=len(parts))}с):\n"
+                f"<i>«{a.text_chunk}»</i>\n"
+                f"🎭 <code>{html.escape(a.direction)}</code>"
                 for a in parts
             )
 

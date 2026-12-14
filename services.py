@@ -129,9 +129,9 @@ DEFAULT_SCENE_DIRECTION = (
 DIRECTOR_SYSTEM_RULES = (
     "CRITICAL RULES:\n"
     "1. Keep EVERY SINGLE WORD and punctuation mark from the user's text verbatim (do NOT alter, add, or delete any words).\n"
-    "2. Prefer grouping scenes so that whenever natural by meaning, each scene fits a 5-second or 10-second slot (duration 5 or 10; allowed range 5..12):\n"
-    "   - Conversational greeting or call-to-action (~2.4 words/sec): 12-15 words = 5s; 21-26 words = 10s.\n"
-    "   - Poetic, emotional, or dramatic lines with ellipses/pauses (~1.5 words/sec + 0.6s breath): 13-16 words = 10s.\n"
+    "2. Group the text by meaning so that EVERY scene fits cleanly into a duration that is a multiple of 5 (strictly 5 or 10 seconds):\n"
+    "   - 5-second scene: short conversational greeting, quick hook, call-to-action (~10-15 words), OR the final trailing scene when the remaining text is short (2-4s of speech, leaving any extra pause at the very end).\n"
+    "   - 10-second scene: longer conversational block (~20-26 words) OR poetic/emotional lines with ellipses '...' and deep pauses (~12-16 words, leaving a brief natural pause at the end).\n"
     "3. For EACH scene, analyze its genre/intent and write a concise English 'direction' (15-25 words) describing camera framing, vocal tone, and exact facial expression:\n"
     "   - Greeting / Congratulations / Call-to-action -> warm, friendly voice, engaging gaze, natural warm smile.\n"
     "   - Poetry / Melancholic / Dramatic prose -> slight close-up or three-quarter angle, brief 0.6s thoughtful breath before speaking, soft soulful voice, inspired/wistful serious expression, strictly NO smiling.\n"
@@ -177,8 +177,7 @@ def rebalance_scenes_for_kling(full_text: str) -> list[tuple[str, int, str]]:
                     if not sc_txt:
                         continue
                     sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
-                    raw_d = int(item.get("duration") or 10)
-                    dur = 5 if raw_d <= 7 else 10
+                    dur = int(item.get("duration") or 10)
                     res.append((sc_txt, dur, sc_dir))
                 if res:
                     return res
@@ -234,18 +233,12 @@ def split_script_to_scenes(raw_text: str) -> list[tuple[str, int, str]]:
                     if isinstance(item, dict):
                         sc_txt = re.sub(r"\s+", " ", str(item.get("text", ""))).strip()
                         sc_dir = re.sub(r"\s+", " ", str(item.get("direction", ""))).strip() or DEFAULT_SCENE_DIRECTION
-                        raw_d = item.get("duration")
                     else:
                         sc_txt = re.sub(r"\s+", " ", str(item)).strip()
                         sc_dir = DEFAULT_SCENE_DIRECTION
-                        raw_d = None
                     if not sc_txt:
                         continue
-                    dur = (
-                        min(12, max(5, int(raw_d)))
-                        if raw_d
-                        else estimate_scene_duration(sc_txt, scene_idx=idx, total_scenes=len(raw_scenes))
-                    )
+                    dur = int(item.get("duration") or 10) if isinstance(item, dict) else 10
                     result.append((sc_txt, dur, sc_dir))
                 if result:
                     return result
@@ -341,6 +334,28 @@ def estimate_scene_duration(text: str, scene_idx: int = 1, total_scenes: int = 1
     pause_sec = text.count(",") * 0.12 + len(re.findall(r"[.!?…—]+", text)) * 0.20
     est = round(len(words) * sec_per_word + pause_sec)
     return min(12, max(5, int(est)))
+
+
+def _detect_speech_end(media_path: str, total_duration: float, tail_pad: float = 0.45) -> float:
+    """Находит момент окончания речи и возвращает длительность с небольшим запасом (0.45с), чтобы отрезать лишнюю тишину в конце."""
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-i", media_path, "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", res.stderr)]
+        ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", res.stderr)]
+        # Если в самом конце ролика есть тишина (silence_start позже последнего silence_end)
+        if starts and (not ends or starts[-1] > ends[-1]):
+            trimmed = starts[-1] + tail_pad
+            if 2.0 < trimmed < total_duration - 0.3:
+                return round(trimmed, 2)
+    except Exception as err:
+        print(f"[SILENCE DETECT FALLBACK] {err}", flush=True)
+    return total_duration
 
 
 def _get_media_duration(file_path: str) -> float:
@@ -642,20 +657,24 @@ def render_project_video(
             if res_cat.returncode != 0:
                 raise RuntimeError(f"FFmpeg concat error: {res_cat.stderr[-300:]}")
 
-        total_duration = _get_media_duration(merged_video_path)
+        raw_duration = _get_media_duration(merged_video_path)
+        total_duration = _detect_speech_end(merged_video_path, raw_duration)
         _build_srt_whisper(merged_video_path, full_text_en, total_duration, srt_path)
         srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
 
         res_final = subprocess.run([
             "ffmpeg", "-y", "-threads", "1",
             "-i", merged_video_path,
+            "-t", str(total_duration),
             "-vf", (
                 f"subtitles={srt_escaped}:force_style='FontSize=12,PrimaryColour=&H00FFFFFF,"
                 f"OutlineColour=&H00000000,BorderStyle=1,Outline=1.5,Alignment=2,MarginV=22'"
             ),
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
-            "-c:a", "copy", final_video_path,
+            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+            final_video_path,
         ], capture_output=True, text=True, check=False, timeout=120)
+
         if res_final.returncode != 0:
             raise RuntimeError(f"FFmpeg subtitles error: {res_final.stderr[-300:]}")
 
